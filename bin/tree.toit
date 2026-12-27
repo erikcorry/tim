@@ -53,6 +53,11 @@ abstract class Node:
       return root
     return root.range from to
 
+  /**
+  Replaces each line with the result of calling the $block on it.
+  The block can return a string, or a Node with any number of lines, including
+    NullNode, which removes the line.
+  */
   static substitute root [block]:
     if root is string: return block.call root
     return root.substitute block
@@ -66,6 +71,10 @@ abstract class Node:
     if root is NullNode: return lines
     if lines is NullNode: return root
     return BinaryNode lines root
+
+  static rebalance root limit/int:
+    if root is string: return root
+    return root.rebalance limit
 
   static line-count node -> int:
     if node is string: return 1
@@ -123,11 +132,11 @@ class BinaryNode extends Node:
     else:
       right.do block
 
-  substitute [block] -> Node:
+  substitute [block]:
     new-left := Node.substitute left block
     new-right := Node.substitute right block
     if (identical left new-right) and (identical right new-right): return this
-    return BinaryNode new-left new-right
+    return Node.append new-left new-right
 
   dump_ -> string:
     return dump_ "" "" "" "" ""

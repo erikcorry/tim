@@ -177,6 +177,20 @@ class Document:
     to := c.to
     command = c.command
 
+    is-global := command.size > 1 and (command[0] == 'g' or command[0] == 'v')
+    more-lines := []
+    if is-global:
+      // Read the whole command list before reporting any errors, so that the
+      // rest of it is not run as separate commands.
+      while ends-with-continuation_ (more-lines.is-empty ? command : more-lines.last):
+        line := input.read-line
+        if more-lines.is-empty:
+          command = command[..command.size - 1]
+        else:
+          more-lines[more-lines.size - 1] = more-lines.last[..more-lines.last.size - 1]
+        if not line: break
+        more-lines.add line
+
     if not from or not to:
       on-error.call "Unknown command: '$command'"
       unreachable
@@ -241,14 +255,7 @@ class Document:
       result.modified = true
       return result
     if command == "a" or command == "c":
-      lines := []
-      while line := input.read-line:
-        if line == ".":
-          break
-        lines.add line
-
-      lines.do:
-        left = Node.append left it
+      left = Node.append left (read-text_ input)
       result := Document left right this
       next = result
       result.current-line = (Node.line-count left) - 1
@@ -266,47 +273,14 @@ class Document:
       result.modified = true
       return result
     if command.starts-with "s" and command.size > 2:
-      parts := parse-substitute command[1..] on-error
-      re/regexp.RegExp := parts[0]
-      substitution := parts[1]
-      flags := parts[2]
-      global-flag := parse-flag_ "g" flags: flags = it
-      match-number := 1
-      if not global-flag:
-        match-number = parse-number-flag_ flags: flags = it
-      if flags != "":
-        on-error.call "Invalid flags: '$flags'"
-        unreachable
+      substitution := parse-substitute command[1..] on-error
       last-matched-line/int? := null
       line-no := from - 1
       lines := Node.substitute old-lines: | line/string |
         line-no++
-        if not global-flag:
-          match/regexp.Match? := nth-match_ re line match-number
-          if match:
-            last-matched-line = line-no
-            output := ""
-            if match.index != 0:
-              output += line[..match.index]
-            output += substitution.call match
-            if match.end-index != line.size:
-              output += line[match.end-index..]
-            output
-          else:
-            line
-        else:  // Global substitution.
-          output := ""
-          position := 0
-          found/bool := all-matches_ re line: | match/regexp.Match |
-            output += line[position .. match.index]
-            output += substitution.call match
-            position = match.end-index
-          if found:
-            output += line[position..]
-            last-matched-line = line-no
-            output
-          else:
-            line
+        substituted := substitution.apply line
+        if substituted: last-matched-line = line-no
+        substituted or line
       result := Document (Node.append left lines) right this
       if last-matched-line:
         result.current-line = last-matched-line
@@ -314,6 +288,8 @@ class Document:
         on-error.call "No substitution"
       result.modified = true
       return result
+    if is-global:
+      return run-global_ left old-lines right command more-lines --from=from on-error
     if command == "":
       // Just moves to the numbered line and prints it.
       current-line = to - 1  // Internal lines are 0-based.
@@ -325,6 +301,113 @@ class Document:
 
     on-error.call "Unknown command: '$command'"
     unreachable
+
+  /**
+  Runs a 'g' or 'v' command on $old-lines, which are the lines between $left
+    and $right.  The first of them has the zero-based line number $from.
+  The $more-lines are the rest of the command list, which was continued with
+    backslashes.
+
+  Only supports commands that depend on nothing but the matching line.  They
+    can be run in a single pass over the tree, without looking up the lines by
+    number, and without creating intermediate documents.
+  */
+  run-global_ left old-lines right command/string more-lines/List --from/int [on-error] -> Document:
+    invert := command[0] == 'v'
+    divider := command[1]
+    if divider >= 'A' or divider == ' ':
+      on-error.call "Invalid regexp delimiter"
+      unreachable
+    end := get-regexp-end command 2 --divider=divider on-error
+    if end == 2:
+      on-error.call "Empty regular expression"
+      unreachable
+    re := compile-regexp_ command[2..end] --case-sensitive on-error
+    matches := : | line/string | (re.has-matching line) != invert
+
+    line-command := command[end + 1..]
+    // The current line is the matching line, so these addresses do nothing.
+    if line-command.starts-with ".,.":
+      line-command = line-command[3..]
+    else if line-command.starts-with ".":
+      line-command = line-command[1..]
+    if line-command == "" and more-lines.is-empty: line-command = "p"
+
+    replacement := NullNode.instance
+    if line-command == "c":
+      // The text is the rest of the command list, or ends at a single dot.
+      while not more-lines.is-empty:
+        line := more-lines.first
+        more-lines = more-lines[1..]
+        if line == ".": break
+        replacement = Node.append replacement line
+    if not more-lines.is-empty:
+      on-error.call "Only one command is supported after '$command[..1]'"
+      unreachable
+
+    if line-command == "p" or line-command == "n":
+      line-no := from
+      do old-lines: | line/string |
+        if matches.call line:
+          print (line-command == "n" ? "$(line-no + 1)\t$line" : line)
+          current-line = line-no
+        line-no++
+      return this  // No change to document.
+
+    substitution/Substitution? := null
+    if line-command.starts-with "s" and line-command.size > 2:
+      substitution = parse-substitute line-command[1..] --default-regexp=re on-error
+    else if line-command != "c" and line-command != "d":
+      on-error.call "Unsupported command after '$command[..1]': '$line-command'"
+      unreachable
+
+    changed := false
+    new-current-line/int? := null
+    // The line number in the new document.
+    line-no := from
+    lines := Node.substitute old-lines: | line/string |
+      new-line/any := line  // A string or a Node.
+      if matches.call line:
+        if substitution:
+          substituted := substitution.apply line
+          if substituted:
+            new-line = substituted
+            changed = true
+        else:
+          new-line = replacement
+          changed = true
+        // The last of the new lines, or the line after a deleted line.
+        new-current-line = line-no + (max 0 (Node.line-count new-line) - 1)
+      line-no += Node.line-count new-line
+      new-line
+
+    if not changed:
+      if new-current-line: current-line = new-current-line
+      return this
+
+    result := Document (Node.append left lines) right this
+    next = result
+    // The replacement text can make the tree deeper.
+    if line-command == "c": result.root = Node.rebalance result.root 20
+    result.current-line = min new-current-line (result.line-count - 1)
+    result.modified = true
+    return result
+
+// Whether the line ends with a backslash that is not itself escaped.
+ends-with-continuation_ line/string -> bool:
+  backslashes := 0
+  while backslashes < line.size and line[line.size - 1 - backslashes] == '\\':
+    backslashes++
+  return backslashes % 2 == 1
+
+// Reads the text for a command, up to a line with a single dot.
+// Returns a string or a Node.
+read-text_ input:
+  text := NullNode.instance
+  while line := input.read-line:
+    if line == ".": break
+    text = Node.append text line
+  return text
 
 DEFAULT-ADDRESS_ ::= {
   'a': ".",
@@ -502,7 +585,39 @@ get-regexp-end s/string i/int --divider/int [on-error] -> int:
     unreachable
   return i
 
-parse-substitute s/string [on-error] -> List:
+compile-regexp_ re/string --case-sensitive/bool [on-error] -> regexp.RegExp:
+  exception := catch:
+    return regexp.RegExp.sed re --case-sensitive=case-sensitive
+  on-error.call "Invalid regular expression: $exception"
+  unreachable
+
+class Substitution:
+  re/regexp.RegExp
+  replacer/Lambda
+  // Whether to replace all matches, or just the one given by $match-number.
+  global/bool
+  match-number/int
+
+  constructor .re .replacer --.global --.match-number:
+
+  // Returns the new line, or null if there was no match.
+  apply line/string -> string?:
+    if not global:
+      match/regexp.Match? := nth-match_ re line match-number
+      if not match: return null
+      return line[..match.index] + (replacer.call match) + line[match.end-index..]
+    output := ""
+    position := 0
+    found/bool := all-matches_ re line: | match/regexp.Match |
+      output += line[position .. match.index]
+      output += replacer.call match
+      position = match.end-index
+    if not found: return null
+    return output + line[position..]
+
+// Parses the part of a substitute command that comes after the 's'.
+// The $default-regexp is used if the regular expression is empty.
+parse-substitute s/string --default-regexp/regexp.RegExp?=null [on-error] -> Substitution:
   divider := s[0]
   if divider >= 'A':
     on-error.call "Invalid regexp delimiter"
@@ -540,12 +655,9 @@ parse-substitute s/string [on-error] -> List:
     case-sensitive = not (parse-flag_ "i" flags: flags = it)
 
   // Compile the regexp.
-  parsed/regexp.RegExp? := null
-  exception := catch:
-    parsed = regexp.RegExp.sed re --case-sensitive=case-sensitive
-  if exception:
-    on-error.call "Invalid regular expression: $exception"
-    unreachable
+  parsed/regexp.RegExp := (re == "" and default-regexp)
+      ? default-regexp
+      : compile-regexp_ re --case-sensitive=case-sensitive on-error
   number-of-captures := parsed.number-of-captures
 
   // Now we have parsed the regexp and know the number of captures we can parse
@@ -555,7 +667,14 @@ parse-substitute s/string [on-error] -> List:
     replacer = :: repl
   else:
     replacer = parse-replace-string_ repl number-of-captures
-  return [parsed, replacer, flags]
+
+  global := parse-flag_ "g" flags: flags = it
+  match-number := 1
+  if not global: match-number = parse-number-flag_ flags: flags = it
+  if flags != "":
+    on-error.call "Invalid flags: '$flags'"
+    unreachable
+  return Substitution parsed replacer --global=global --match-number=match-number
 
 parse-replace-string_ repl/string number-of-captures/int -> Lambda:
   chars /List? := []

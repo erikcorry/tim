@@ -1,0 +1,57 @@
+133
+I wandered lonely as a cloud,
+1	I wandered lonely as a cloud,
+When all at once I saw a crowd,
+3	When all at once I saw a crowd,
+2	That floats on high o'er vales and hills,
+3	When all at once I saw a crowd,
+4	A host, of golden daffodils;
+4	A host, of golden daffodils;
+I wandered lonely as a cloud,
+That floats on high o'er vales and hills,
+A host, of golden daffodils;
+I wandered lonely as a cloud,
+That floats on high o'er vales and hills,
+When all at once I saw a crowd,
+A host, of golden daffodils;
+? Empty regular expression
+? Unsupported command after 'g': 'm0'
+? Unsupported command after 'g': '+1d'
+? No closing delimiter
+? Invalid regular expression: Error while parsing regexp: At position_ 1 expected 5, found 0
+\(
+--^
+? Unknown command: 'g'
+1	I wandered lonely as a cloud,
+2	ThAt floats on high o'er vales and hills,
+I wAndered lonely as a cloud,
+ThAt floats on high o'er vales and hills,
+When all at once I saw a crowd,
+A host, of golden daffodils;
+I wAndered lonely as a cloud,
+ThAt floats on high o'er vales and hills,
+When all at once I saw a <crowd>
+A host, of golden daffodils;
+4	A host, of golden daffodils;
+? Invalid address
+? Only one command is supported after 'g'
+? Only one command is supported after 'g'
+1	I wAndered lonely as a cloud,
+2	ThAt floats on high o'er vales and hills,
+3	When all at once I saw a <crowd>
+4	A host, of golden daffodils;
+3	two
+1	I wAndered lonely as a cloud,
+2	one
+3	two
+4	When all at once I saw a <crowd>
+5	A host, of golden daffodils;
+2	two
+1	two
+1	two
+2	back\\slash
+1	three
+2	back\\slash
+1	back\\slash
+1	new
+?

@@ -37,6 +37,9 @@ check "quit"             'a\nb\n'     'q\n1p\n'                 'a\nb\n'     '4\
 check "refuse to quit"   'a\nb\n'     '1d\nq\n1p\nq\nq\n1p\n'   'a\nb\n' \
     '4\n? Warning: buffer modified\nb\n? Warning: buffer modified\n'
 check "quit anyway"      'a\nb\n'     '1d\nQ\n1p\n'             'a\nb\n'     '4\n'
+check "unchanged by g"   'a\nb\n'     'g/x/d\ng/a/s/x/y/\nq\n1p\n' 'a\nb\n' '4\n'
+check "changed by g"     'a\nb\n'     'g/a/d\nq\nw\nq\n'     'b\n'        \
+    '4\n? Warning: buffer modified\n2\n'
 check "empty document"   'a\nb\n'     '1,2d\nw\nq\n1p\n'        ''           '4\n0\n'
 check "carriage return"  'a\r\nb\r\n' '2s/b/c/\nwq\n'           'a\r\nc\r\n' '6\n6\n'
 check "missing newline"  'a\nb'       'wq\n'                    'a\nb\n'     '4\n4\n'
