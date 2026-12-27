@@ -228,7 +228,7 @@ class Document:
         else:  // Global substitution.
           output := ""
           position := 0
-          found/bool := re.all-matches line 0: | match/regexp.Match |
+          found/bool := all-matches_ re line: | match/regexp.Match |
             output += line[position .. match.index]
             output += substitution.call match
             position = match.end-index
@@ -383,9 +383,18 @@ class Command:
   constructor.private_ f/int? .to .command:
     from = f ? f - 1 : null
 
+// Calls the block for each match, and returns whether there were any.
+// Like in ed and sed, an empty match directly after another match is ignored.
+all-matches_ re/regexp.RegExp line/string [block] -> bool:
+  previous-end := -1
+  return re.all-matches line 0: | match/regexp.Match |
+    if match.index != match.end-index or match.index != previous-end:
+      previous-end = match.end-index
+      block.call match
+
 nth-match_ re/regexp.RegExp line/string n/int -> regexp.Match?:
   counter := 1
-  re.all-matches line 0: | match/regexp.Match |
+  all-matches_ re line: | match/regexp.Match |
     if counter++ == n:
       return match
   return null
