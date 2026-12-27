@@ -462,7 +462,7 @@ parse-substitute s/string [on-error] -> List:
   // Compile the regexp.
   parsed/regexp.RegExp? := null
   exception := catch:
-    parsed = regexp.RegExp.ed re --case-sensitive=case-sensitive
+    parsed = regexp.RegExp.sed re --case-sensitive=case-sensitive
   if exception:
     on-error.call "Invalid regular expression: $exception"
     unreachable
