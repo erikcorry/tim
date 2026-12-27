@@ -4,7 +4,7 @@ dependencies:
     version: ^1.8.0
   dartino_regexp:
     url: github.com/erikcorry/toit-dartino-regexp
-    version: ~0.5.0
+    version: ~0.6.0
   host:
     url: github.com/toitlang/pkg-host
     version: ^1.21.0

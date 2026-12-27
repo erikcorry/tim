@@ -537,18 +537,9 @@ class Command:
   constructor.private_ f/int? .to .command:
     from = f ? f - 1 : null
 
-// Calls the block for each match, and returns whether there were any.
-// Like in ed and sed, an empty match directly after another match is ignored.
-all-matches_ re/regexp.RegExp line/string [block] -> bool:
-  previous-end := -1
-  return re.all-matches line 0: | match/regexp.Match |
-    if match.index != match.end-index or match.index != previous-end:
-      previous-end = match.end-index
-      block.call match
-
 nth-match_ re/regexp.RegExp line/string n/int -> regexp.Match?:
   counter := 1
-  all-matches_ re line: | match/regexp.Match |
+  re.all-matches line 0: | match/regexp.Match |
     if counter++ == n:
       return match
   return null
@@ -606,14 +597,11 @@ class Substitution:
       match/regexp.Match? := nth-match_ re line match-number
       if not match: return null
       return line[..match.index] + (replacer.call match) + line[match.end-index..]
-    output := ""
-    position := 0
-    found/bool := all-matches_ re line: | match/regexp.Match |
-      output += line[position .. match.index]
-      output += replacer.call match
-      position = match.end-index
-    if not found: return null
-    return output + line[position..]
+    matched := false
+    result := re.replace line --all: | match/regexp.Match |
+      matched = true
+      replacer.call match
+    return matched ? result : null
 
 // Parses the part of a substitute command that comes after the 's'.
 // The $default-regexp is used if the regular expression is empty.
