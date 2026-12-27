@@ -71,5 +71,12 @@ endfunction()
 add_gold_tests(TED_TESTS ted ed)
 add_unix_tests(ED_TESTS ted ed)
 
+add_test(
+  NAME "write-test"
+  COMMAND "bash" "tests/write-test.sh" ${TOITRUN}
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties("write-test" PROPERTIES TIMEOUT ${TEST_TIMEOUT})
+
 # add_gold_tests(TIM_TESTS tim vi)
 # add_unix_tests(VI_TESTS tim vi)

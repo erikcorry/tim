@@ -1,0 +1,58 @@
+#!/bin/bash
+# Copyright (C) 2026 Toitware ApS.
+# Use of this source code is governed by a Zero-Clause BSD license that can
+# be found in the tests/TESTS_LICENSE file.
+
+# Tests the commands that write files and quit.  Only works on files in a
+# temporary directory.
+
+TOIT_RUN=$1
+DIR=$(mktemp -d)
+trap 'rm -rf "$DIR"' EXIT
+exitvalue=0
+
+# Usage: check <name> <input> <commands> <expected file> <expected output>
+# The strings are printf formats.  Edits $DIR/file, and also leaves the output
+# in $DIR/out.
+check() {
+  printf "$2" > "$DIR/file"
+  printf "$3" | $TOIT_RUN bin/ted.toit "$DIR/file" > "$DIR/out" 2>&1
+  status=$?
+  printf "$4" > "$DIR/expected-file"
+  printf "$5" > "$DIR/expected-out"
+  if [ $status = 0 ] &&
+      cmp "$DIR/expected-file" "$DIR/file" &&
+      diff -u "$DIR/expected-out" "$DIR/out"; then
+    echo "ok: $1"
+  else
+    echo "FAILED: $1 (exit code $status)"
+    exitvalue=1
+  fi
+}
+
+# Every session has commands after the quit, to see that they are not run.
+check "write"            'a\nb\n'     '1s/a/xyz/\nw\nq\n1p\n'   'xyz\nb\n'   '4\n6\n'
+check "write and quit"   'a\nb\n'     '1d\nwq\n1p\n'            'b\n'        '4\n2\n'
+check "quit"             'a\nb\n'     'q\n1p\n'                 'a\nb\n'     '4\n'
+check "refuse to quit"   'a\nb\n'     '1d\nq\n1p\nq\nq\n1p\n'   'a\nb\n' \
+    '4\n? Warning: buffer modified\nb\n? Warning: buffer modified\n'
+check "quit anyway"      'a\nb\n'     '1d\nQ\n1p\n'             'a\nb\n'     '4\n'
+check "empty document"   'a\nb\n'     '1,2d\nw\nq\n1p\n'        ''           '4\n0\n'
+check "carriage return"  'a\r\nb\r\n' '2s/b/c/\nwq\n'           'a\r\nc\r\n' '6\n6\n'
+check "missing newline"  'a\nb'       'wq\n'                    'a\nb\n'     '4\n4\n'
+check "utf-8"            'é\n€\n'     '1s/é/ø/\nwq\n'           'ø\n€\n'     '7\n7\n'
+check "bad write"        'a\nb\n'     '1d\n9w\nwx\nw !cat\nQ\n' 'a\nb\n' \
+    "4\n? Invalid address\n? Unknown command: 'wx'\n? Writing to a command is not supported\n"
+
+# Writing a part of the document doesn't make it saved.
+check "partial write" 'a\nb\nc\n' "1s/a/x/\n1,2w $DIR/other\nq\nq\n" 'a\nb\nc\n' \
+    '6\n4\n? Warning: buffer modified\n'
+printf 'x\nb\n' | cmp - "$DIR/other" || exitvalue=1
+
+# A failed write doesn't quit, and doesn't lose the changes.
+printf 'a\nb\n' > "$DIR/file"
+printf "1d\nwq $DIR/missing/file\n1p\nw\nq\n" | $TOIT_RUN bin/ted.toit "$DIR/file" > "$DIR/out" 2>&1
+grep -q "^? Cannot write" "$DIR/out" || { echo "FAILED: no write error"; exitvalue=1; }
+printf 'b\n' | cmp - "$DIR/file" || { echo "FAILED: write after error"; exitvalue=1; }
+
+exit $exitvalue

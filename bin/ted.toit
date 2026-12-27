@@ -2,6 +2,7 @@ import dartino-regexp.regexp
 import host.file
 import host.pipe
 import cli
+import io
 import .tree
 
 main args/List -> int:
@@ -10,18 +11,25 @@ main args/List -> int:
   if args.size != 1:
     throw "Usage: ted <input file>"
 
-  stream := (file.Stream.for-read args[0]).in
+  file-name := args[0]
+  file-stream := file.Stream.for-read file-name
+  stream := file-stream.in
 
   document := Document.empty
 
   bytes := 0
 
-  while line := stream.read-line:
+  while line := stream.read-line --keep-newline:
+    // Only remove the newline, so that a carriage return before it survives
+    // when the file is written.
+    if line.ends-with "\n": line = line[..line.size - 1]
     // While loading we modify the document in place.
     document.root = Node.append document.root line
     if document.root is BinaryNode:
       document.root = document.root.rebalance 20
     bytes += line.size + 1
+
+  file-stream.close
 
   document.current-line = document.line-count - 1
 
@@ -29,10 +37,27 @@ main args/List -> int:
 
   input := pipe.stdin.in
 
+  // Whether the previous command was a 'q' that was refused, because there were
+  // unsaved changes.  Repeating it quits anyway.
+  quit-refused := false
+
   while line := input.read-line:
-    document = document.run-command input line --on-error=: | message |
+    if line == "Q": return 0
+    if line == "q":
+      if not document.modified or quit-refused: return 0
+      print "? Warning: buffer modified"
+      quit-refused = true
+      continue
+    quit-refused = false
+
+    // Write and quit.
+    quit := line == "wq" or line.starts-with "wq "
+    if quit: line = "w$line[2..]"
+
+    document = document.run-command input line --file-name=file-name --on-error=: | message |
       print "? $message"
       continue
+    if quit: return 0
 
   if document.modified: print "?"  // Emulate exiting question mark of ed.
   return 0
@@ -133,7 +158,7 @@ class Document:
       return
     node.do block
 
-  run-command input command/string [--on-error] -> Document:
+  run-command input command/string --file-name/string [--on-error] -> Document:
     state := State current-line line-count this
     parser := CommandParser command state
     c/Command := parser.parse on-error
@@ -146,9 +171,12 @@ class Document:
       unreachable
     // Text can be appended after line 0, but other commands need real lines.
     // Internally 'from' is 0-based, and 'to' is non-inclusive.
+    is-write := command == "w" or command.starts-with "w "
     valid := command == "a"
         ? 0 <= to <= line-count
         : 0 <= from < to <= line-count
+    // An empty document can be written.
+    if is-write and line-count == 0 and from == 0 and to == 0: valid = true
     if not valid:
       on-error.call "Invalid address"
       unreachable
@@ -157,6 +185,24 @@ class Document:
     left := Node.range root 0 from
     right := Node.range root to line-count
     old-lines := Node.range root from to
+
+    if is-write:
+      name := command[1..].trim
+      if name == "": name = file-name
+      if name.starts-with "!":
+        on-error.call "Writing to a command is not supported"
+        unreachable
+      buffer := io.Buffer
+      do old-lines: | line/string |
+        buffer.write line
+        buffer.write "\n"
+      exception := catch: file.write-contents buffer.bytes --path=name
+      if exception:
+        on-error.call "Cannot write '$name': $exception"
+        unreachable
+      print buffer.size
+      if from == 0 and to == line-count: modified = false
+      return this  // No change to document.
 
     // Print the range.
     if command == "p":
