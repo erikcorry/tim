@@ -495,7 +495,7 @@ parse-replace-string_ repl/string number-of-captures/int -> Lambda:
           chars.add -capture-number
           capture-found = true
           valid-capture = true
-      if not capture-found:
+      if not valid-capture:
         chars.add repl[i]
       continue
     if repl[i] == '\\':
@@ -526,6 +526,7 @@ construct-replace-function chars/List -> Lambda:
     result := []
     for i := 0; i < strings.size - 1; i++:
       result.add strings[i]
-      result.add match[-indexes[i]]
+      // A group that didn't take part in the match is replaced with nothing.
+      result.add (match[-indexes[i]] or "")
     result.add strings[strings.size - 1]
     result.join ""  // Return value of lambda.
