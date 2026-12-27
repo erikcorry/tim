@@ -141,6 +141,18 @@ class Document:
     to := c.to
     command = c.command
 
+    if not from or not to:
+      on-error.call "Unknown command: '$command'"
+      unreachable
+    // Text can be appended after line 0, but other commands need real lines.
+    // Internally 'from' is 0-based, and 'to' is non-inclusive.
+    valid := command == "a"
+        ? 0 <= to <= line-count
+        : 0 <= from < to <= line-count
+    if not valid:
+      on-error.call "Invalid address"
+      unreachable
+
     if command == "a": from = to
     left := Node.range root 0 from
     right := Node.range root to line-count
@@ -343,6 +355,8 @@ class CommandParser:
     while on-digit:
       pos++
     if pos == start: return 0
+    // Too big for an integer, and certainly for a line number.
+    if pos - start > 18: return 1 << 60
     return int.parse line[start..pos]
 
   parse-plus-part -> int:
