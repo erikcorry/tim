@@ -12,28 +12,20 @@ main args/List -> int:
     throw "Usage: ted <input file>"
 
   file-name := args[0]
-  file-stream := file.Stream.for-read file-name
-  stream := file-stream.in
-
   document := Document.empty
 
-  bytes := 0
-
-  while line := stream.read-line --keep-newline:
-    // Only remove the newline, so that a carriage return before it survives
-    // when the file is written.
-    if line.ends-with "\n": line = line[..line.size - 1]
-    // While loading we modify the document in place.
-    document.root = Node.append document.root line
-    if document.root is BinaryNode:
-      document.root = document.root.rebalance 20
-    bytes += line.size + 1
-
-  file-stream.close
+  if file.stat file-name:
+    exception := catch: print (load_ file-name document)
+    if exception:
+      // Don't continue with an empty document, since writing that would
+      // overwrite a file that the user hasn't seen.
+      pipe.print-to-stderr "Cannot read '$file-name': $exception"
+      exit 1
+  else:
+    // A new file, which is created when the document is written.
+    pipe.print-to-stderr "$file-name: No such file"
 
   document.current-line = document.line-count - 1
-
-  print bytes
 
   input := pipe.stdin.in
 
@@ -61,6 +53,25 @@ main args/List -> int:
 
   if document.modified: print "?"  // Emulate exiting question mark of ed.
   return 0
+
+// Loads the file into the empty document, and returns the number of bytes.
+load_ file-name/string document/Document -> int:
+  bytes := 0
+  file-stream := file.Stream.for-read file-name
+  try:
+    stream := file-stream.in
+    while line := stream.read-line --keep-newline:
+      // Only remove the newline, so that a carriage return before it survives
+      // when the file is written.
+      if line.ends-with "\n": line = line[..line.size - 1]
+      // While loading we modify the document in place.
+      document.root = Node.append document.root line
+      if document.root is BinaryNode:
+        document.root = document.root.rebalance 20
+      bytes += line.size + 1
+  finally:
+    file-stream.close
+  return bytes
 
 is-decimal_ str/string -> bool:
   if str.size == 0: return false
