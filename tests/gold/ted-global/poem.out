@@ -15,7 +15,7 @@ I wandered lonely as a cloud,
 That floats on high o'er vales and hills,
 When all at once I saw a crowd,
 A host, of golden daffodils;
-? Unknown command: 'm0'
+? Unknown command: 'foo'
 ? Cannot use 'g' in a command list
 ? No closing delimiter
 ? Invalid regular expression: Error while parsing regexp: At position_ 1 expected 5, found 0

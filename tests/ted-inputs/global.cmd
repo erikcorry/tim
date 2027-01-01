@@ -12,7 +12,7 @@ v/crowd/p
 g/a/.,.p
 g/ALL/p
 g//d
-g/crowd/m0
+g/crowd/foo
 v/crowd/g/a/p
 g/a
 g/\(/p

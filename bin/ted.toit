@@ -33,7 +33,7 @@ main args/List -> int:
   // unsaved changes.  Repeating it quits anyway.
   quit-refused := false
 
-  regexps := RegexpState_
+  editor := EditorState_
 
   while line := input.read-line:
     if line == "Q": return 0
@@ -48,7 +48,7 @@ main args/List -> int:
     quit := line == "wq" or line.starts-with "wq "
     if quit: line = "w$line[2..]"
 
-    document = document.run-command input line --file-name=file-name --regexps=regexps --on-error=: | message |
+    document = document.run-command input line --file-name=file-name --editor=editor --on-error=: | message |
       report-error_ message
       continue
     if quit: return 0
@@ -177,10 +177,10 @@ class Document:
   /**
   Runs the $command, and returns the resulting document.
   Text for the command is read from the $input.
-  The $regexps remember the last regular expression between commands.
+  The $editor has the state that is kept between commands.
   The $global is given if the command is run by a 'g' or 'v' command.
   */
-  run-command input command/string --file-name/string --regexps/RegexpState_ --global/GlobalState_?=null [--on-error] -> Document:
+  run-command input command/string --file-name/string --editor/EditorState_ --global/GlobalState_?=null [--on-error] -> Document:
     state := State current-line line-count this
     parser := CommandParser command state
     c/Command := parser.parse on-error
@@ -211,7 +211,8 @@ class Document:
     // Text can be appended after line 0, but other commands need real lines.
     // Internally 'from' is 0-based, and 'to' is non-inclusive.
     is-write := command == "w" or command.starts-with "w "
-    valid := command == "a"
+    is-insertion := command == "a" or command == "x"
+    valid := is-insertion
         ? 0 <= to <= line-count and (-1 <= from < line-count or from == to)
         : 0 <= from < to <= line-count
     // An empty document can be written.
@@ -220,7 +221,7 @@ class Document:
       on-error.call "Invalid address"
       unreachable
 
-    if command == "a": from = to
+    if is-insertion: from = to
     old-lines := Node.range root from to
 
     if is-write:
@@ -259,7 +260,28 @@ class Document:
       else:
         print old-lines.dump_
       return this  // No change to document.
+    if command == "y":
+      editor.cut old-lines
+      return this  // No change to document.
+    if command == "x":
+      if not editor.cut-buffer:
+        on-error.call "Nothing to put"
+        unreachable
+      return put_ root editor.cut-buffer to
+    if command.starts-with "m" or command.starts-with "t":
+      destination := parser.parse-destination command[1..]
+      is-move := command[0] == 'm'
+      // Lines can't be moved into themselves.
+      if not destination or not 0 <= destination <= line-count or (is-move and from < destination < to):
+        on-error.call "Invalid destination"
+        unreachable
+      // Lines that are moved or copied are not visited by a 'g' command.
+      lines := Node.remove-unvisited old-lines
+      if not is-move: return put_ root lines destination
+      if destination >= to: destination -= to - from
+      return put_ (Node.replace root from to NullNode.instance) lines destination
     if command == "d":
+      editor.cut old-lines
       result := Document (Node.replace root from to NullNode.instance) this
       next = result
       result.current-line = from
@@ -268,6 +290,7 @@ class Document:
       return result
     if command == "a" or command == "c":
       text := read-text_ input
+      if command == "c": editor.cut old-lines
       result := Document (Node.replace root from to text) this
       next = result
       result.current-line = from + (Node.line-count text) - 1
@@ -278,6 +301,7 @@ class Document:
       return result
     if command == "j":
       if to - from == 1: return this  // Nothing to join.
+      editor.cut old-lines
       to-join := []
       do old-lines: to-join.add it
       replacement := to-join.join ""
@@ -289,13 +313,15 @@ class Document:
     if command.starts-with "s" and command.size > 2:
       substitution := global
           ? global.substitution command[1..] on-error
-          : parse-substitute command[1..] --regexps=regexps on-error
+          : parse-substitute command[1..] --editor=editor on-error
       last-matched-line/int? := null
       line-no := from - 1
       lines := Node.substitute old-lines: | line/string |
         line-no++
         substituted := substitution.apply line
-        if substituted: last-matched-line = line-no
+        if substituted:
+          last-matched-line = line-no
+          editor.cut line
         substituted  // Null if the line is unchanged.
       if not last-matched-line:
         // A 'g' command continues with the next command.
@@ -308,7 +334,7 @@ class Document:
       result.modified = true
       return result
     if is-global:
-      return run-global_ old-lines command more-lines --from=from --to=to --file-name=file-name --regexps=regexps on-error
+      return run-global_ old-lines command more-lines --from=from --to=to --file-name=file-name --editor=editor on-error
     if command == "":
       // Just moves to the numbered line and prints it.
       current-line = to - 1  // Internal lines are 0-based.
@@ -321,6 +347,14 @@ class Document:
     on-error.call "Unknown command: '$command'"
     unreachable
 
+  // Returns a new document with the lines after the first $at lines of the root.
+  put_ new-root lines at/int -> Document:
+    result := Document (Node.limit-depth (Node.replace new-root at at lines)) this
+    next = result
+    result.current-line = at + (Node.line-count lines) - 1
+    result.modified = true
+    return result
+
   /**
   Runs a 'g' or 'v' command on $old-lines, which are the lines from $from to
     $to (zero-based, $to is non-inclusive).
@@ -331,14 +365,14 @@ class Document:
     pass over the tree, without looking up the lines by number, and without
     creating intermediate documents.  The rest are left to $run-general-global_.
   */
-  run-global_ old-lines command/string more-lines/List --from/int --to/int --file-name/string --regexps/RegexpState_ [on-error] -> Document:
+  run-global_ old-lines command/string more-lines/List --from/int --to/int --file-name/string --editor/EditorState_ [on-error] -> Document:
     invert := command[0] == 'v'
     divider := command[1]
     if divider >= 'A' or divider == ' ':
       on-error.call "Invalid regexp delimiter"
       unreachable
     end := get-regexp-end command 2 --divider=divider on-error
-    re := regexps.compile command[2..end] --case-sensitive on-error
+    re := editor.compile command[2..end] --case-sensitive on-error
     matches := : | line/string | (re.has-matching line) != invert
 
     line-command := command[end + 1..]
@@ -359,7 +393,7 @@ class Document:
         if line == ".": break
         replacement = Node.append replacement line
     if not more-lines.is-empty:
-      return run-general-global_ commands regexps matches --from=from --to=to --file-name=file-name
+      return run-general-global_ commands editor matches --from=from --to=to --file-name=file-name
 
     if line-command == "p" or line-command == "n":
       line-no := from
@@ -372,11 +406,11 @@ class Document:
 
     substitution/Substitution? := null
     if line-command.starts-with "s" and line-command.size > 2:
-      substitution = parse-substitute line-command[1..] --regexps=regexps on-error
+      substitution = parse-substitute line-command[1..] --editor=editor on-error
       // The substitution has only been used if there is a matching line.
-      regexps.last = re
+      editor.last-regexp = re
     else if line-command != "c" and line-command != "d":
-      return run-general-global_ commands regexps matches --from=from --to=to --file-name=file-name
+      return run-general-global_ commands editor matches --from=from --to=to --file-name=file-name
 
     changed := false
     new-current-line/int? := null
@@ -390,12 +424,13 @@ class Document:
         else:
           new-line = replacement
         if new-line: changed = true
+        if new-line: editor.cut line
         // The last of the new lines, or the line after a deleted line.
         new-current-line = line-no + (max 0 (Node.line-count (new-line or line)) - 1)
       line-no += Node.line-count (new-line or line)
       new-line
 
-    if substitution and new-current-line: regexps.last = substitution.re
+    if substitution and new-current-line: editor.last-regexp = substitution.re
 
     if not changed:
       if new-current-line: current-line = new-current-line
@@ -420,8 +455,8 @@ class Document:
   If there is an error in a command it is reported, and the changes made up to
     then are kept, like in ed.
   */
-  run-general-global_ commands/List regexps/RegexpState_ --from/int --to/int --file-name/string [matches] -> Document:
-    state := GlobalState_ regexps
+  run-general-global_ commands/List editor/EditorState_ --from/int --to/int --file-name/string [matches] -> Document:
+    state := GlobalState_ editor
     unvisited := Unvisited.wrap (Node.range root from to)
     first := Document (Node.replace root from to unvisited) this
     first.current-line = current-line
@@ -458,7 +493,7 @@ class Document:
     while command := input.read-line:
       // In a command list, an empty line prints the current line.
       if command == "": command = "p"
-      result = result.run-command input command --file-name=file-name --regexps=state.regexps --global=state --on-error=: | message |
+      result = result.run-command input command --file-name=file-name --editor=state.editor --global=state --on-error=: | message |
         on-error.call message
         return result
     return result
@@ -474,35 +509,45 @@ class ListReader_:
     if position_ == lines_.size: return null
     return lines_[position_++]
 
-// The last regular expression that was used.  An empty one means the last one.
-class RegexpState_:
-  last/regexp.RegExp? := null
+// State that is kept between commands, but is not part of the document.
+class EditorState_:
+  // The regular expression that was used last.  An empty one means this one.
+  last-regexp/regexp.RegExp? := null
+  // The lines that were last yanked, changed or deleted: A string or a Node.
+  // Since these are immutable, they are shared with the document.
+  cut-buffer_ := null
+
+  cut-buffer: return cut-buffer_
+
+  // The lines are not visited by a 'g' command if they are put back later.
+  cut lines -> none:
+    cut-buffer_ = Node.remove-unvisited lines
 
   compile re/string --case-sensitive/bool [on-error] -> regexp.RegExp:
     if re == "":
-      if not last:
+      if not last-regexp:
         on-error.call "No previous regular expression"
         unreachable
     else:
-      last = compile-regexp_ re --case-sensitive=case-sensitive on-error
-    return last
+      last-regexp = compile-regexp_ re --case-sensitive=case-sensitive on-error
+    return last-regexp
 
 // State that is shared by the commands that are run by a 'g' command.
 class GlobalState_:
-  regexps/RegexpState_
+  editor/EditorState_
   // Avoids compiling the same regular expressions for each line.
   substitutions_/Map ::= {:}
 
-  constructor .regexps:
+  constructor .editor:
 
   substitution command/string [on-error] -> Substitution:
     result/Substitution := ?
     if command.size > 1 and command[0] == command[1]:
       // Depends on the last regexp, so it can't be reused.
-      result = parse-substitute command --regexps=regexps on-error
+      result = parse-substitute command --editor=editor on-error
     else:
-      result = substitutions_.get command --init=: parse-substitute command --regexps=regexps on-error
-    regexps.last = result.re
+      result = substitutions_.get command --init=: parse-substitute command --editor=editor on-error
+    editor.last-regexp = result.re
     return result
 
 // Whether the line ends with a backslash that is not itself escaped.
@@ -540,6 +585,8 @@ DEFAULT-ADDRESS_ ::= {
   'v': "1,\$",
   'V': "1,\$",
   'w': "1,\$",
+  'x': ".",
+  'y': ".,.",
   'z': ".+1",
   '=': "\$",
 }
@@ -553,7 +600,7 @@ class State:
 
 class CommandParser:
   pos := 0
-  line/string
+  line/string := ?
   state/State
 
   constructor line/string .state:
@@ -587,6 +634,14 @@ class CommandParser:
       else:
         to = from
     return Command.private_ from to line[pos..]
+
+  // Parses the address after an 'm' or 't' command, which is the current line if
+  // it is left out.  Returns null if it is invalid.
+  parse-destination address/string -> int?:
+    parser := CommandParser "" state
+    parser.line = address == "" ? "." : address
+    result := parser.parse-range-part
+    return parser.pos == parser.line.size ? result : null
 
   char -> int?:
     if pos >= line.size: return null
@@ -716,7 +771,7 @@ class Substitution:
     return matched ? result : null
 
 // Parses the part of a substitute command that comes after the 's'.
-parse-substitute s/string --regexps/RegexpState_ [on-error] -> Substitution:
+parse-substitute s/string --editor/EditorState_ [on-error] -> Substitution:
   divider := s[0]
   if divider >= 'A':
     on-error.call "Invalid regexp delimiter"
@@ -751,7 +806,7 @@ parse-substitute s/string --regexps/RegexpState_ [on-error] -> Substitution:
     flags = (i == s.size) ? "" : s[i + 1 ..]
     case-sensitive = not (parse-flag_ "i" flags: flags = it)
 
-  parsed := regexps.compile re --case-sensitive=case-sensitive on-error
+  parsed := editor.compile re --case-sensitive=case-sensitive on-error
   // The replacement string can be parsed now that the number of captures is known.
   replacer := parse-replace-string_ repl parsed.number-of-captures
 

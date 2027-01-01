@@ -18,9 +18,8 @@ The line editor, `ted`, follows GNU ed.  It deliberately differs in these ways:
 
 These parts of ed are not implemented:
 
-- The commands `e`, `E`, `f`, `G`, `h`, `H`, `i`, `k`, `l`, `m`, `P`, `r`, `t`,
-  `u`, `V`, `W`, `x`, `y`, `z`, `=`, `!` and `#`, and an empty line to go to the
-  next line.
+- The commands `e`, `E`, `f`, `G`, `h`, `H`, `i`, `k`, `l`, `P`, `r`, `u`, `V`,
+  `W`, `z`, `=`, `!` and `#`, and an empty line to go to the next line.
 - The addresses `/re/`, `?re?` and `'a`, spaces in addresses, more than one
   offset (`1+1+1`), and more than two addresses (`1,2,3p`).
 - Suffixes that print the line, as in `dp`.
