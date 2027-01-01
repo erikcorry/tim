@@ -6,6 +6,13 @@ import io
 import .tree
 
 main args/List -> int:
+  if args.size > 0 and args[0].starts-with BLOCK-SIZE-OPTION_:
+    // For testing.  Without this, small files don't have any blocks.
+    size := int.parse args[0][BLOCK-SIZE-OPTION_.size..]
+    single-lines_ = 0
+    min-lines-size_ = size
+    max-lines-size_ = size
+    args = args[1..]
   if args.size > 0 and args[0] == "-l":
     args = args[1..]
   if args.size != 1:
@@ -58,6 +65,8 @@ main args/List -> int:
   if document.is-modified: print "?"  // Emulate exiting question mark of ed.
   return 0
 
+BLOCK-SIZE-OPTION_ ::= "--test-block-size="
+
 MODIFIED-WARNING_ ::= "Warning: buffer modified"
 
 report-error_ message -> none:
@@ -76,7 +85,7 @@ load_ file-name/string document/Document -> int:
   try:
     stream := file-stream.in
     // Small files have a node for each line.
-    SINGLE-LINES_.repeat:
+    single-lines_.repeat:
       line := stream.read-line --keep-newline
       if not line: return bytes
       // Only remove the newline, so that a carriage return before it survives
@@ -84,17 +93,19 @@ load_ file-name/string document/Document -> int:
       if line.ends-with "\n": line = line[..line.size - 1]
       add.call line line.size
     // The rest of a big file is read in larger and larger pieces.
-    size := MIN-LINES-SIZE_
+    size := min-lines-size_
     while lines := read-lines_ stream size:
       add.call (LinesNode.create lines) lines.size
-      size = min (size * 2) MAX-LINES-SIZE_
+      size = min (size * 2) max-lines-size_
   finally:
     file-stream.close
   return bytes
 
-SINGLE-LINES_ ::= 100
-MIN-LINES-SIZE_ ::= 1 << 10
-MAX-LINES-SIZE_ ::= 1 << 15
+// The number of lines at the start of a file that get a node each.
+single-lines_ := 100
+// The sizes in bytes of the blocks of lines after that.
+min-lines-size_ := 1 << 10
+max-lines-size_ := 1 << 15
 
 // Reads some whole lines, of about the given size, or a single line if it is
 // longer than that.  The last newline is skipped.  Returns null at the end.
@@ -1238,41 +1249,20 @@ compile-regexp_ re/string --case-sensitive/bool [on-error] -> regexp.RegExp:
 /// A regular expression for searching one or more lines.
 class LineRegExp extends LineMatcher:
   re/regexp.RegExp
-  can-search-text/bool
-  // The same regular expression, for searching a text with several lines.  Only
-  // compiled if it is needed.
-  text-re_/regexp.RegExp? := null
+  // Only found if it is needed.
+  required-text_/RequiredText? := null
+  is-analyzed_/bool := false
 
   constructor .re:
-    can-search-text = stays-on-line_ re.pattern
 
   matches line/string -> bool: return re.has-matching line
 
-  next-match text/string from/int -> int?:
-    if not text-re_:
-      // With this flag '^' and '$' match at newlines, and '.' and '[^a]' don't
-      // match them.
-      text-re_ = regexp.RegExp.sed re.pattern --multiline --case-sensitive=re.case-sensitive
-    text-re_.all-matches text from: | match/regexp.Match |
-      return match.index
-    return null
-
-  // Whether we can be sure that the regular expression finds the same lines in a
-  // text with several lines as in the separate lines.  This is not the case if a
-  // part of it can match a newline, like '\s', or looks for the ends of the text.
-  static stays-on-line_ pattern/string -> bool:
-    // Classes like [:space:].
-    if pattern.contains "[:" or pattern.contains "[." or pattern.contains "[=": return false
-    i := 0
-    while i < pattern.size:
-      c := pattern.at --raw i++
-      if c < ' ': return false
-      if c == '\\':
-        if i == pattern.size: return false
-        if (SAFE-ESCAPES_.index-of (pattern.at --raw i++)) < 0: return false
-    return true
-
-  static SAFE-ESCAPES_ ::= "(){}|+?.*[]^\$/\\123456789wbB<>-".to-byte-array
+  required-text -> RequiredText?:
+    if not is-analyzed_:
+      is-analyzed_ = true
+      text := re.find-required-substring
+      if text: required-text_ = RequiredText text --ignore-case=(not re.case-sensitive)
+    return required-text_
 
 /// Accepts the lines that the regular expression doesn't match.
 class InvertedMatcher_ extends LineMatcher:
@@ -1289,8 +1279,7 @@ class CandidateMatcher_ extends LineMatcher:
   re/LineRegExp
   constructor .re:
   matches line/string -> bool: return true
-  can-search-text -> bool: return re.can-search-text
-  next-match text/string from/int -> int?: return re.next-match text from
+  required-text -> RequiredText?: return re.required-text
 
 class Substitution:
   re/LineRegExp

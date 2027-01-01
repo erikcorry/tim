@@ -80,12 +80,10 @@ join node -> string:
 
 class ContainsMatcher extends LineMatcher:
   text/string
-  can-search-text/bool
-  constructor .text --.can-search-text:
+  required-text/RequiredText?
+  constructor .text --required/bool:
+    required-text = required ? (RequiredText text --ignore-case=false) : null
   matches line/string -> bool: return line.contains text
-  next-match text/string from/int -> int?:
-    result := text.index-of this.text from
-    return result < 0 ? null : result
 
 lines-test:
   expect-equals "one" (LinesNode.create "one".to-byte-array)
@@ -117,13 +115,13 @@ lines-test:
       expect-equals "$(expected[from..to].join "\n")\n" buffer.bytes.to-string
 
   // Only the nodes around a match are split.
-  [true, false].do: | can-search-text |
+  [true, false].do: | required |
     node = new.call
-    nothing := ContainsMatcher "x" --can-search-text=can-search-text
+    nothing := ContainsMatcher "x" --required=required
     expect-identical node (Node.substitute node nothing 0: unreachable)
     expect-not node.is-split
 
-    matcher := ContainsMatcher "o" --can-search-text=can-search-text
+    matcher := ContainsMatcher "o" --required=required
     numbers := []
     Node.do-matching node matcher 10: | line-number | numbers.add line-number
     expect-equals [10, 11, 14] numbers
@@ -136,3 +134,25 @@ lines-test:
       line-number == 11 ? NullNode.instance : "$line-number$line"
     expect-equals "10zero,,three,14four," (join changed)
     expect-equals "zero,one,,three,four," (join node)
+
+  // Finds the text in both cases, but only ASCII letters have case.
+  positions := : | text/string subject/string ignore-case/bool |
+    found := []
+    (RequiredText text --ignore-case=ignore-case).do subject.to-byte-array: | position |
+      found.add position
+      position + 1
+    found
+  expect-equals [0, 4, 8] (positions.call "foo" "foo Foo FOO fo" true)
+  expect-equals [0] (positions.call "foo" "foo Foo FOO fo" false)
+  expect-equals [1, 2] (positions.call "q" "aqQ" true)
+  expect-equals [] (positions.call "[" "{" true)
+  expect-equals [1] (positions.call "q" "aqQ" false)
+  expect-equals [] (positions.call "foo" "" true)
+
+  // Stop after the last line, where the next position is after the end.
+  ["9", "q"].do: | text/string |
+    count := 0
+    (RequiredText text --ignore-case).do "a$text".to-byte-array:
+      count++
+      3
+    expect-equals 1 count

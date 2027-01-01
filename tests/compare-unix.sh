@@ -10,6 +10,9 @@ COMMAND_FILE=$2
 TOIT_NAME=$3   # eg. ted or tim.
 UNIX_NAME=$4   # eg. ed or vi.
 
+# Two lines of the poem per block, and the whole poem in one block.
+BLOCK_SIZES="80 1000"
+
 mkdir -p build
 mkdir -p build/gold
 
@@ -33,4 +36,12 @@ do
 
   diff -u build/gold/$UNIX_NAME-$name-$testname.out build/$TOIT_NAME-$name-$testname.out
   cmp build/$TOIT_NAME-$name-$testname.out build/gold/$UNIX_NAME-$name-$testname.out
+
+  # The result must be the same if the file is loaded in blocks of lines.
+  for size in $BLOCK_SIZES
+  do
+    echo "Block size $size"
+    bash -c "$TOIT_RUN bin/$TOIT_NAME.toit --test-block-size=$size $OPTIONS < $in_file > $toit_out_file.$size"
+    diff -u $unix_out_file $toit_out_file.$size
+  done
 done

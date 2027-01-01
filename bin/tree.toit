@@ -37,18 +37,74 @@ abstract class LineMatcher:
   abstract matches line/string -> bool
 
   /**
-  Whether $next-match can be used, so that many lines can be tested without
-    making a string for each of them.
+  Text that is in every line that matches, or null if that is not known.
+  Most lines can be skipped without making a string for each of them.
   */
-  can-search-text -> bool: return false
+  required-text -> RequiredText?: return null
+
+/**
+A piece of text to look for in many lines at once, as a fast way to find the
+  lines that are worth a closer look.
+*/
+class RequiredText:
+  // If the case is ignored, then the ASCII letters are in lower case.
+  bytes_/ByteArray
+  ignore-case_/bool
+  // The index of the byte that is searched for first.  The rest are only
+  // compared where it is found, so it should be a rare one.
+  anchor_/int
+
+  // Common characters in text, starting with the most common one.
+  static COMMON_ ::= " etaoinsrhldcumfpgwybvkxjqz".to-byte-array
+
+  /// If $ignore-case is true, then the ASCII letters in the $text must be in lower
+  ///   case, and match both cases.
+  constructor text/string --ignore-case/bool:
+    bytes_ = text.to-byte-array
+    ignore-case_ = ignore-case
+    anchor := 0
+    best := -1
+    bytes_.size.repeat:
+      rarity := COMMON_.index-of bytes_[it]
+      if rarity < 0: rarity = COMMON_.size
+      if rarity > best:
+        best = rarity
+        anchor = it
+    anchor_ = anchor
 
   /**
-  Returns the position of the next match in a $text with several lines, or null
-    if there is none.
-  The match can be anywhere in its line.  The search starts at the position
-    $from, which is the start of a line.
+  Calls the $block with a position in each line of $lines that has the text.
+  The block must return the position where the search continues, which is normally
+    the start of the next line.  It can be after the end of the $lines.
   */
-  next-match text/string from/int -> int?: unreachable
+  do lines/ByteArray [block] -> none:
+    lower := bytes_[anchor_]
+    upper := (ignore-case_ and 'a' <= lower <= 'z') ? lower - 'a' + 'A' : null
+    // The next positions of the two.  They are only searched for again when we
+    // have passed them, since one of them can be far away.
+    next-lower := find_ lines lower 0
+    next-upper := upper ? (find_ lines upper 0) : lines.size
+    while true:
+      position := min next-lower next-upper
+      if position == lines.size: return
+      from := position + 1
+      if matches-at_ lines (position - anchor_): from = min lines.size (block.call position)
+      if next-lower < from: next-lower = find_ lines lower from
+      if next-upper < from: next-upper = find_ lines upper from
+
+  // Returns the size if the byte is not found.
+  static find_ lines/ByteArray byte/int from/int -> int:
+    if from >= lines.size: return lines.size
+    result := lines.index-of byte --from=from
+    return result < 0 ? lines.size : result
+
+  matches-at_ lines/ByteArray position/int -> bool:
+    if position < 0 or position + bytes_.size > lines.size: return false
+    bytes_.size.repeat:
+      byte := lines[position + it]
+      if ignore-case_ and 'A' <= byte <= 'Z': byte += 'a' - 'A'
+      if byte != bytes_[it]: return false
+    return true
 
 abstract class Node:
   abstract line-count -> int
@@ -508,27 +564,28 @@ class LinesNode extends Node:
 
   // Like $Node.do-matching, for a node that is not split.
   do-matching_ matcher/LineMatcher at/int [block] -> none:
-    if not matcher.can-search-text:
-      do: | line/string |
+    required := matcher.required-text
+    if required:
+      bytes := bytes_
+      start := 0  // Of a line.
+      required.do bytes: | position/int |
+        end := bytes.index-of '\n' --from=start
+        while 0 <= end < position:
+          at++
+          start = end + 1
+          end = bytes.index-of '\n' --from=start
+        if end < 0: end = bytes.size
+        line := bytes[start..end].to-string
         if matcher.matches line: block.call at line line
-        at++
-      return
-    bytes := bytes_
-    text := bytes.to-string
-    start := 0  // Of a line.
-    while start <= bytes.size:
-      found := matcher.next-match text start
-      if not found: return
-      end := bytes.index-of '\n' --from=start
-      while 0 <= end < found:
+        // Continue with the next line.  If this is the last one, then there is
+        // nothing left to search.
         at++
         start = end + 1
-        end = bytes.index-of '\n' --from=start
-      if end < 0: end = bytes.size
-      line := bytes[start..end].to-string
-      block.call at line line
+        start
+      return
+    do: | line/string |
+      if matcher.matches line: block.call at line line
       at++
-      start = end + 1
 
   line n/int -> string:
     if not 0 <= n < line-count: throw "Invalid line"
