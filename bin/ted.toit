@@ -52,6 +52,7 @@ main args/List -> int:
       report-error_ message
       continue
     if quit: return 0
+    document.print-suffix_ editor.print-suffix: report-error_ it
 
   if editor.is-modified document: print "?"  // Emulate exiting question mark of ed.
   return 0
@@ -202,13 +203,29 @@ class Document:
       return
     node.do block
 
+  // Prints the current line in the way given by a print suffix.
+  print-suffix_ suffix/string [on-error] -> none:
+    if suffix == "": return
+    if line-count == 0:
+      on-error.call "Invalid address"
+      return
+    print-line_ current-line (line-at current-line) --numbered=(suffix == "n")
+
+  static print-line_ line-number/int line/string --numbered/bool -> none:
+    print (numbered ? "$(line-number + 1)\t$line" : line)
+
   /**
   Runs the $command, and returns the resulting document.
   Text for the command is read from the $input.
+  If the command has a print suffix, then it is left in the $editor, and the
+    caller must use it on the resulting document.
   The $editor has the state that is kept between commands.
   The $global is given if the command is run by a 'g' or 'v' command.
   */
   run-command input command/string --file-name/string --editor/EditorState_ --global/GlobalState_?=null [--on-error] -> Document:
+    editor.print-suffix = ""
+    // An empty line goes to the next line.
+    if command == "": command = "+"
     state := State this editor
     parser := CommandParser command state
     c/Command := parser.parse
@@ -233,6 +250,16 @@ class Document:
         if not line: break
         more-lines.add line
 
+    if command.size > 1 and "acdijnpuUxy=".contains command[..1]:
+      suffix := parse-print-suffix_ command[1..]
+      if suffix:
+        command = command[..1]
+        if command == "p" or command == "n":
+          // Changes how the range is printed, instead of printing another line.
+          if suffix == "n": command = "n"
+        else:
+          editor.print-suffix = suffix
+
     if command == "u" or command == "U":
       if global:
         on-error.call "Cannot use '$command' in a command list"
@@ -255,7 +282,8 @@ class Document:
     // Text can be appended after line 0, but other commands need real lines.
     // Internally 'from' is 0-based, and 'to' is non-inclusive.
     is-write := command == "w" or command.starts-with "w "
-    is-insertion := command == "a" or command == "i" or command == "x"
+    is-read := command == "r" or command.starts-with "r "
+    is-insertion := command == "a" or command == "i" or command == "x" or is-read
     valid := is-insertion
         ? 0 <= to <= line-count and -1 <= from and (from < line-count or (line-count == 0 and from == 0))
         : 0 <= from < to <= line-count
@@ -263,11 +291,17 @@ class Document:
     if command == "":
       from = to - 1
       valid = 0 <= from < line-count
+    // Only the last address matters, and it can be line 0.
+    if command == "=": valid = 0 <= to <= line-count
     // An empty document can be written.
     if is-write and line-count == 0 and from == 0 and to == 0: valid = true
     if not valid:
       on-error.call "Invalid address"
       unreachable
+
+    if command == "=":
+      print to
+      return this  // No change to document.
 
     addressed-line := to - 1
     // Inserting before a line is the same as appending to the previous one.
@@ -293,14 +327,26 @@ class Document:
       if from == 0 and to == line-count: editor.saved = this
       return this  // No change to document.
 
+    if is-read:
+      name := command[1..].trim
+      if name == "": name = file-name
+      if name.starts-with "!":
+        on-error.call "Reading from a command is not supported"
+        unreachable
+      loaded := Document NullNode.instance null
+      exception := catch: print (load_ name loaded)
+      if exception:
+        on-error.call "Cannot read '$name': $exception"
+        unreachable
+      if loaded.line-count == 0:
+        go-to-addressed-line_ addressed-line
+        return this  // No change to document.
+      return put_ root loaded.root to
+
     // Print the range.
-    if command == "p":
-      do old-lines: print it
-      current-line = to - 1
-      return this  // No change to document.
-    if command == "n":
-      do old-lines: | line |
-        print "$(from + 1)\t$line"
+    if command == "p" or command == "n":
+      do old-lines: | line/string |
+        print-line_ from line --numbered=(command == "n")
         from++
       current-line = to - 1
       return this  // No change to document.
@@ -326,6 +372,7 @@ class Document:
       if parser.error or not destination or not 0 <= destination <= line-count or (is-move and from < destination < to):
         on-error.call (parser.error or "Invalid destination")
         unreachable
+      editor.print-suffix = parser.print-suffix
       // Lines that are moved or copied are not visited by a 'g' command.
       lines := Node.remove-unvisited old-lines
       if is-move and (destination == from or destination == to):
@@ -346,8 +393,7 @@ class Document:
     if command == "a" or command == "i" or command == "c":
       text := read-text_ input
       if text is NullNode and command != "c":
-        // There is no line 0 to go to, unless the document is empty.
-        current-line = min (max 0 addressed-line) (line-count - 1)
+        go-to-addressed-line_ addressed-line
         return this  // No change to document.
       if command == "c": editor.cut old-lines
       result := Document (Node.replace root from to text) this
@@ -371,6 +417,7 @@ class Document:
       substitution := global
           ? global.substitution command[1..] on-error
           : parse-substitute command[1..] --editor=editor on-error
+      editor.print-suffix = substitution.print-suffix
       last-matched-line/int? := null
       line-no := from - 1
       lines := Node.substitute old-lines: | line/string |
@@ -402,6 +449,11 @@ class Document:
 
     on-error.call "Unknown command: '$command'"
     unreachable
+
+  // For a command that could have added lines after the $line, but didn't.
+  go-to-addressed-line_ line/int -> none:
+    // There is no line 0 to go to, unless the document is empty.
+    current-line = min (max 0 line) (line-count - 1)
 
   // Returns a new document with the lines after the first $at lines of the root.
   put_ new-root lines at/int -> Document:
@@ -454,7 +506,7 @@ class Document:
       line-no := from
       do old-lines: | line/string |
         if matches.call line:
-          print (line-command == "n" ? "$(line-no + 1)\t$line" : line)
+          print-line_ line-no line --numbered=(line-command == "n")
           current-line = line-no
         line-no++
       return this  // No change to document.
@@ -476,6 +528,9 @@ class Document:
       if matches.call line:
         if substitution:
           new-line = substitution.apply line
+          suffix := substitution.print-suffix
+          // The line is printed even if it is unchanged, like in ed.
+          if suffix != "": print-line_ line-no (new-line or line) --numbered=(suffix == "n")
         else:
           new-line = replacement
         if new-line: changed = true
@@ -529,6 +584,8 @@ class Document:
       document.root = Node.limit-depth document.root
 
     if error: report-error_ error
+    // The print suffixes of the commands in the list have been used.
+    editor.print-suffix = ""
 
     if identical document first:
       // No change to document, but it can have been written.
@@ -548,6 +605,9 @@ class Document:
       // In a command list, an empty line prints the current line.
       if command == "": command = "p"
       result = result.run-command input command --file-name=file-name --editor=state.editor --global=state --on-error=: | message |
+        on-error.call message
+        return result
+      result.print-suffix_ state.editor.print-suffix: | message |
         on-error.call message
         return result
     return result
@@ -573,6 +633,9 @@ class EditorState_:
   // The lines that were last yanked, changed or deleted: A string or a Node.
   // Since these are immutable, they are shared with the document.
   cut-buffer_ := null
+
+  // The print suffix of the last command: "p", "n" or empty.
+  print-suffix/string := ""
 
   static MAX-CACHED_ ::= 100
   cache_/Map ::= {:}
@@ -626,6 +689,14 @@ ends-with-continuation_ line/string -> bool:
     backslashes++
   return backslashes % 2 == 1
 
+// Parses the letters that can follow a command to print the current line.
+// Returns "n" to print it with a line number, "p" to print it without, or the
+// empty string if there is no suffix.  Returns null if it is invalid.
+parse-print-suffix_ suffix/string -> string?:
+  if suffix == "" or suffix == "p": return suffix
+  if suffix == "n" or suffix == "pn" or suffix == "np": return "n"
+  return null
+
 // Reads the text for a command, up to a line with a single dot.
 // Returns a string or a Node.
 read-text_ input:
@@ -677,6 +748,8 @@ class CommandParser:
   // The first problem with a search.  Parsing continues after it, so that the
   // command is known when the error is reported.
   error/string? := null
+  // The print suffix after the destination of an 'm' or 't' command.
+  print-suffix/string := ""
 
   constructor line/string .state:
     if line.size > 0 and is-command-char_ line[0]:
@@ -725,13 +798,16 @@ class CommandParser:
       error = "Invalid address"
 
   // Parses the address after an 'm' or 't' command, which is the current line if
-  // it is left out.  Returns null if it is invalid.
+  // it is left out.  Returns null if it is invalid.  Also sets $print-suffix.
   parse-destination address/string -> int?:
     parser := CommandParser "" state
-    parser.line = address == "" ? "." : address
-    result := parser.parse-range-part
+    parser.line = address
+    result := parser.parse-range-part or state.current-line + 1
     error = parser.error
-    return parser.pos == parser.line.size ? result : null
+    suffix := parse-print-suffix_ address[parser.pos..]
+    if not suffix: return null
+    print-suffix = suffix
+    return result
 
   char -> int?:
     if pos >= line.size: return null
@@ -886,8 +962,9 @@ class Substitution:
   // Whether to replace all matches, or just the one given by $match-number.
   global/bool
   match-number/int
+  print-suffix/string
 
-  constructor .re .replacer --.global --.match-number:
+  constructor .re .replacer --.global --.match-number --.print-suffix:
 
   // Returns the new line, or null if there was no match.
   apply line/string -> string?:
@@ -944,10 +1021,11 @@ parse-substitute s/string --editor/EditorState_ [on-error] -> Substitution:
   global := parse-flag_ "g" flags: flags = it
   match-number := 1
   if not global: match-number = parse-number-flag_ flags: flags = it
-  if flags != "":
+  print-suffix := parse-print-suffix_ flags
+  if not print-suffix:
     on-error.call "Invalid flags: '$flags'"
     unreachable
-  return Substitution parsed replacer --global=global --match-number=match-number
+  return Substitution parsed replacer --global=global --match-number=match-number --print-suffix=print-suffix
 
 // Returns a lambda that takes a match, and returns the replacement for it.
 // In the string, '&' is the matched text, '\\1' is the first group, and a

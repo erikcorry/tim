@@ -46,6 +46,8 @@ check "undo"             'a\nb\n'     '1d\nu\nq\n1p\n'         'a\nb\n'     '4\n
 check "undo after write" 'a\nb\n'     '1d\nw\nu\nq\nU\nq\n1p\n' 'b\n'       \
     '4\n2\n? Warning: buffer modified\n'
 check "move nowhere"     'a\nb\n'     '1m1\n1m0\nq\n1p\n'   'a\nb\n'     '4\n'
+check "read"             'a\nb'       '1r\n.n\nq\nwq\n'      'a\na\nb\nb\n' \
+    '4\n4\n3\tb\n? Warning: buffer modified\n8\n'
 check "empty document"   'a\nb\n'     '1,2d\nw\nq\n1p\n'        ''           '4\n0\n'
 check "carriage return"  'a\r\nb\r\n' '2s/b/c/\nwq\n'           'a\r\nc\r\n' '6\n6\n'
 check "missing newline"  'a\nb'       'wq\n'                    'a\nb\n'     '4\n4\n'
@@ -87,6 +89,11 @@ printf 'z\nx\ny\n' | cmp - "$DIR/new" || exitvalue=1
 
 check-new "new empty file" ',p\n1d\nwq\n' '? Invalid address\n? Invalid address\n0\n'
 [ -f "$DIR/new" ] && [ ! -s "$DIR/new" ] || { echo "FAILED: no empty file"; exitvalue=1; }
+
+printf '' > "$DIR/empty"
+printf 'x\n' > "$DIR/other"
+check-new "read into new file" "r $DIR/empty\nq\n" '0\n'
+check-new "read and write" "r $DIR/empty\nr $DIR/other\nr $DIR/empty\n.n\nwq\n" '0\n2\n0\n1\tx\n2\n'
 
 check-new "new file without write" 'q\n1p\n' ''
 [ ! -e "$DIR/new" ] || { echo "FAILED: created without w"; exitvalue=1; }
