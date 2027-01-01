@@ -36,11 +36,9 @@ The line editor, `ted`, follows GNU ed.  It deliberately differs in these ways:
 
 These parts of ed are not implemented:
 
-- The commands `G`, `h`, `H`, `k`, `l`, `P`, `V`, `z`, `!` and `#`, and using
-  `!` and a command instead of a file name.
-- The address `'a`, spaces in addresses, more than one
-  offset (`1+1+1`), and more than two addresses (`1,2,3p`).
-- The print suffix `l`, as in `dl`.
+- The commands `G`, `h`, `H`, `k`, `P`, `V` and `!`, and using `!` and a command
+  instead of a file name.
+- The address `'a`.
 - For `g` and `v`: leaving out the final delimiter, and `q` in the
   command list.
 - Letters and the characters ``[ ] ^ _ ` { | } ~`` as delimiters.

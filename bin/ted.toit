@@ -34,6 +34,7 @@ main args/List -> int:
   editor := EditorState_
 
   while line := input.read-line:
+    line = line.trim --left
     if line == "Q": return 0
     is-edit := line == "e" or line.starts-with "e "
     if (line == "q" or is-edit) and document.is-modified and not refused:
@@ -99,7 +100,7 @@ is-command-char_ char/int? -> bool:
   if not char: return false
   if 'a' <= char <= 'z': return true
   if 'A' <= char <= 'Z': return true
-  if char == '=': return true
+  if char == '=' or char == '#': return true
   return false
 
 // The file that is being edited.  It is shared by all versions of the document,
@@ -245,9 +246,12 @@ class Document:
     if line-count == 0:
       on-error.call "Invalid address"
       return
-    print-line_ current-line (line-at current-line) --numbered=(suffix == "n")
+    print-line_ current-line (line-at current-line) --format=suffix
 
-  static print-line_ line-number/int line/string --numbered/bool -> none:
+  // The format is like the result of $parse-print-suffix_.
+  static print-line_ line-number/int line/string --format/string -> none:
+    numbered := format.contains "n"
+    if format.contains "l": line = escape-line_ line --column=(numbered ? 8 : 0)
     print (numbered ? "$(line-number + 1)\t$line" : line)
 
   /**
@@ -261,7 +265,10 @@ class Document:
   run-command input command/string --editor/EditorState_ --global/GlobalState_?=null [--on-error] -> Document:
     editor.print-suffix = ""
     // An empty line goes to the next line.
+    command = command.trim --left
     if command == "": command = "+"
+    // In a command list, 'z' starts with the current line, and not the next one.
+    if global and command.starts-with "z": command = ".$command"
     state := State this editor
     parser := CommandParser command state
     c/Command := parser.parse
@@ -289,15 +296,14 @@ class Document:
       // Also before reporting any errors.
       command = read-replacement_ command input --in-list=(global != null)
 
-    if command.size > 1 and "acdijnpuUxy=".contains command[..1]:
+    // If the command is 'p', 'n' or 'l', then a suffix changes how the range is
+    // printed, instead of printing another line.
+    print-format := parse-print-command_ command
+    if command.size > 1 and "acdijuUxy=".contains command[..1]:
       suffix := parse-print-suffix_ command[1..]
       if suffix:
         command = command[..1]
-        if command == "p" or command == "n":
-          // Changes how the range is printed, instead of printing another line.
-          if suffix == "n": command = "n"
-        else:
-          editor.print-suffix = suffix
+        editor.print-suffix = suffix
 
     if command == "u" or command == "U":
       if global:
@@ -360,17 +366,20 @@ class Document:
     valid := is-insertion
         ? 0 <= to <= line-count and -1 <= from and (from < line-count or (line-count == 0 and from == 0))
         : 0 <= from < to <= line-count
-    // For a line to go to, only the last address matters, as in '0;/re/'.
-    if command == "":
+    // For 'z', or a line to go to, only the last address matters, as in '0;/re/'.
+    if command == "" or command.starts-with "z":
       from = to - 1
       valid = 0 <= from < line-count
     // Only the last address matters, and it can be line 0.
-    if command == "=": valid = 0 <= to <= line-count
+    is-comment := command.starts-with "#"
+    if command == "=" or is-comment: valid = 0 <= to <= line-count
     // An empty document can be written.
     if is-write and line-count == 0 and from == 0 and to == 0: valid = true
     if not valid:
       on-error.call "Invalid address"
       unreachable
+
+    if is-comment: return this
 
     if command == "=":
       print to
@@ -421,9 +430,28 @@ class Document:
       return put_ root loaded.root to
 
     // Print the range.
-    if command == "p" or command == "n":
+    if print-format:
       do old-lines: | line/string |
-        print-line_ from line --numbered=(command == "n")
+        print-line_ from line --format=print-format
+        from++
+      current-line = to - 1
+      return this  // No change to document.
+    if command.starts-with "z":
+      // Print a screen, starting with the addressed line.
+      i := 1
+      while i < command.size and '0' <= command[i] <= '9': i++
+      count := editor.screen-lines
+      // More digits than this can't be a sensible number of lines.
+      if i > 1: count = i > 10 ? 0 : int.parse command[1..i]
+      format := parse-print-suffix_ command[i..]
+      if count == 0 or not format:
+        on-error.call "Invalid number of lines: '$command[1..]'"
+        unreachable
+      editor.screen-lines = count
+      from = to - 1
+      to = min (from + count) line-count
+      do (Node.range root from to): | line/string |
+        print-line_ from line --format=format
         from++
       current-line = to - 1
       return this  // No change to document.
@@ -565,6 +593,7 @@ class Document:
     re := editor.compile command[2..end] --case-sensitive=case-sensitive on-error
     matches := : | line/string | (re.has-matching line) != invert
 
+    line-command = line-command.trim --left
     commands := [line-command] + more-lines
     // The current line is the matching line, so these addresses do nothing.
     if line-command.starts-with ".,.":
@@ -588,11 +617,12 @@ class Document:
     if not more-lines.is-empty:
       return run-general-global_ commands editor matches --from=from --to=to
 
-    if line-command == "p" or line-command == "n":
+    print-format := parse-print-command_ line-command
+    if print-format:
       line-no := from
       do old-lines: | line/string |
         if matches.call line:
-          print-line_ line-no line --numbered=(line-command == "n")
+          print-line_ line-no line --format=print-format
           current-line = line-no
         line-no++
       return this  // No change to document.
@@ -620,7 +650,7 @@ class Document:
           if suffix != "":
             last := (Node.line-count (new-line or line)) - 1
             last-line := new-line is Node ? (new-line.line last) : (new-line or line)
-            print-line_ (line-no + last) last-line --numbered=(suffix == "n")
+            print-line_ (line-no + last) last-line --format=suffix
         else:
           new-line = replacement
         if new-line: changed = true
@@ -697,7 +727,7 @@ class Document:
     input := ListReader_ commands
     while command := input.read-line:
       // In a command list, an empty line prints the current line.
-      if command == "": command = "p"
+      if command.trim == "": command = "p"
       result = result.run-command input command --editor=state.editor --global=state --on-error=: | message |
         on-error.call message
         return result
@@ -730,7 +760,10 @@ class EditorState_:
   // Since these are immutable, they are shared with the document.
   cut-buffer_ := null
 
-  // The print suffix of the last command: "p", "n" or empty.
+  // The number of lines that 'z' prints, which is the last one that was given.
+  screen-lines/int := 22
+
+  // The print suffix of the last command, from $parse-print-suffix_.
   print-suffix/string := ""
 
   static MAX-CACHED_ ::= 100
@@ -785,13 +818,64 @@ ends-with-continuation_ line/string -> bool:
     backslashes++
   return backslashes % 2 == 1
 
-// Parses the letters that can follow a command to print the current line.
-// Returns "n" to print it with a line number, "p" to print it without, or the
-// empty string if there is no suffix.  Returns null if it is invalid.
+// Parses the letters that can follow a command to print the current line: 'p' to
+// print it, 'n' to add the line number, and 'l' to escape special characters.
+// Returns "p", "n", "l" or "nl", or the empty string if there is no suffix.
+// Returns null if it is invalid.
 parse-print-suffix_ suffix/string -> string?:
-  if suffix == "" or suffix == "p": return suffix
-  if suffix == "n" or suffix == "pn" or suffix == "np": return "n"
-  return null
+  rest := suffix
+  numbered := parse-flag_ "n" rest: rest = it
+  escaped := parse-flag_ "l" rest: rest = it
+  parse-flag_ "p" rest: rest = it
+  if rest != "": return null
+  if suffix == "": return ""
+  if numbered: return escaped ? "nl" : "n"
+  return escaped ? "l" : "p"
+
+// Parses a 'p', 'n' or 'l' command, perhaps with a suffix.  Returns the format
+// for the lines, like $parse-print-suffix_, or null if it is something else.
+parse-print-command_ command/string -> string?:
+  if command == "" or not "pnl".contains command[..1]: return null
+  suffix := parse-print-suffix_ command[1..]
+  if not suffix: return null
+  // The letter of the command can be repeated in the suffix.
+  return suffix.contains command[..1]
+      ? parse-print-suffix_ suffix
+      : parse-print-suffix_ (command[..1] + (suffix == "p" ? "" : suffix))
+
+ESCAPES_ ::= {
+  '\\': "\\\\",
+  '$': "\\\$",
+  '\a': "\\a",
+  '\b': "\\b",
+  '\f': "\\f",
+  '\r': "\\r",
+  '\t': "\\t",
+  '\v': "\\v",
+}
+
+// Makes all characters in the line visible, and marks the end with a '$'.
+// Splits long lines, where the first one starts at the given column.
+escape-line_ line/string --column/int -> string:
+  result := io.Buffer
+  line.to-byte-array.do: | byte/int |
+    if column >= ESCAPED-WIDTH_:
+      result.write "\\\n"
+      column = 0
+    escaped := ESCAPES_.get byte
+    if escaped:
+      result.write escaped
+      column += 2
+    else if ' ' <= byte <= '~':
+      result.write-byte byte
+      column++
+    else:
+      result.write "\\$(byte >> 6)$((byte >> 3) & 7)$(byte & 7)"
+      column += 4
+  result.write "\$"
+  return result.bytes.to-string
+
+ESCAPED-WIDTH_ ::= 76
 
 // Whether the part of an 's' command after the 's' has no regular expression,
 // so that the command repeats the last substitution.
@@ -829,6 +913,7 @@ append-line_ text line/string:
   return Node.rebalance (Node.append text line) 20
 
 DEFAULT-ADDRESS_ ::= {
+  '#': ".",
   'a': ".",
   'c': ".,.",
   'd': ".,.",
@@ -881,40 +966,32 @@ class CommandParser:
       this.line = line
 
   parse -> Command:
-    if consume '%':
-      return Command.private_ 1 state.line-count line[pos..]
-    from/int? := ?
-    to/int? := ?
-    if consume ';':
-      from = state.current-line + 1
-      to = parse-range-part
-      if not to: to = state.line-count
-    else if consume ',':
-      from = 1
-      to = parse-range-part
-      if not to: to = state.line-count
-    else:
-      from = parse-range-part
-      if consume ';':
-        // The second address is relative to the first.
-        check-first-address from
-        if not error:
-          state.current-line = from - 1
-          // There is no line 0 to go to.
-          if from > 0: state.document.current-line = from - 1
-        to = parse-range-part
-        if not to: to = from
-      else if consume ',':
-        check-first-address from
-        to = parse-range-part
-        if not to: to = from
-      else:
-        to = from
+    to/int? := parse-range-part
+    from/int? := to
+    if not to and at-separator:
+      // The defaults are '1,$' and '.;$'.
+      from = char == ';' ? state.current-line + 1 : 1
+      pos++
+      to = parse-range-part or state.line-count
+    // If there are more than two addresses, then the last two are used.
+    while to and at-separator:
+      check-address to
+      // After a semicolon the next address is relative to this one.
+      if char == ';' and not error:
+        state.current-line = to - 1
+        // There is no line 0 to go to.
+        if to > 0: state.document.current-line = to - 1
+      pos++
+      from = to
+      to = parse-range-part or from
     return Command.private_ from to line[pos..]
 
-  // An invalid first address is an error even before the second one is searched
-  // for.
-  check-first-address address/int? -> none:
+  // In this position '%' means the same as ','.
+  at-separator -> bool:
+    return char == ',' or char == ';' or char == '%'
+
+  // An invalid address is an error even before the next one is searched for.
+  check-address address/int? -> none:
     // The default range is '1,$', even in an empty document.
     if address == 1: return
     if not error and address and not 0 <= address <= state.line-count:
@@ -955,19 +1032,23 @@ class CommandParser:
     if pos - start > 18: return 1 << 60
     return int.parse line[start..pos]
 
-  parse-plus-part -> int:
-    plus-part := 0
-    if char == '-':
-      while char == '-':
-        plus-part--
-        pos++
-      if on-digit: plus-part -= parse-int - 1
-    else if char == '+':
-      while char == '+':
-        plus-part++
-        pos++
-      if on-digit: plus-part += parse-int - 1
-    return plus-part
+  skip-blanks -> none:
+    while char == ' ' or char == '\t': pos++
+
+  // Parses any number of offsets, like '+1--'.  A number without a sign is added.
+  // Also skips the blanks after the address.
+  parse-offsets -> int:
+    result := 0
+    while true:
+      skip-blanks
+      if on-digit:
+        result += parse-int
+      else if consume '+':
+        result += on-digit ? parse-int : 1
+      else if consume '-':
+        result -= on-digit ? parse-int : 1
+      else:
+        return result
 
   // Parses a regular expression between slashes or question marks, and returns
   // the 1-based number of the line it finds.  If there is an error it is recorded,
@@ -990,6 +1071,7 @@ class CommandParser:
 
   // Parses the range part and returns the 1-based literal line number.
   parse-range-part -> int?:
+    skip-blanks
     base/int := ?
     if on-digit:
       base = parse-int
@@ -1004,7 +1086,7 @@ class CommandParser:
         base = state.current-line + 1
       else:
         return null
-    return base + parse-plus-part
+    return base + parse-offsets
 
 class Command:
   from/int?
