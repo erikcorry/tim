@@ -461,7 +461,7 @@ class BinaryNode extends Node:
   substitute [block]:
     new-left := Node.substitute left block
     new-right := Node.substitute right block
-    if (identical left new-right) and (identical right new-right): return this
+    if (identical left new-left) and (identical right new-right): return this
     return Node.append new-left new-right
 
   dump_ -> string:

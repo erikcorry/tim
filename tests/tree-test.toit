@@ -1,5 +1,5 @@
 import expect show *
-import .tree
+import ..bin.tree
 
 main:
   tree-test
