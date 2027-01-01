@@ -1,4 +1,5 @@
 133
+? No previous regular expression
 I wandered lonely as a cloud,
 1	I wandered lonely as a cloud,
 When all at once I saw a crowd,
@@ -14,7 +15,6 @@ I wandered lonely as a cloud,
 That floats on high o'er vales and hills,
 When all at once I saw a crowd,
 A host, of golden daffodils;
-? Empty regular expression
 ? Unknown command: 'm0'
 ? Cannot use 'g' in a command list
 ? No closing delimiter
@@ -34,7 +34,6 @@ When all at once I saw a <crowd>
 A host, of golden daffodils;
 4	A host, of golden daffodils;
 ? Invalid address
-? Empty regular expression
 ? No closing delimiter
 ? Cannot use 'g' in a command list
 1	I wAndered lonely as a cloud,

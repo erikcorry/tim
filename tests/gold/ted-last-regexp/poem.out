@@ -1,0 +1,13 @@
+133
+? No previous regular expression
+? No previous regular expression
+? No substitution
+? No substitution
+? Invalid regular expression: Error while parsing regexp: invalid content of \{\}
+a\{
+--^
+? No substitution
+I wéa€andered lonely as a cloud,
+Th%t floats on high o'er vales and hills,
+[]T[]h[]%[]t[] []f[l]o[]a[]t[]s[] []o[]n[] []h[]i[]g[]h[] []o[]'[]e[]r[] []v[]a[l]e[]s[] []a[]n[]d[] []h[]i[ll]s[],[]
+?

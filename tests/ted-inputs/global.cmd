@@ -1,3 +1,5 @@
+g//p\
+1,$d
 1
 g/nomatch/p
 g/nomatch/d
@@ -24,8 +26,6 @@ g/all/s/\([a-z]*\),*$/<\1>/
 ,p
 .n
 2,99g/a/c\
-1,$d
-g//p\
 1,$d
 g/a\
 1,$d

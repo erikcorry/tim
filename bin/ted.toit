@@ -33,6 +33,8 @@ main args/List -> int:
   // unsaved changes.  Repeating it quits anyway.
   quit-refused := false
 
+  regexps := RegexpState_
+
   while line := input.read-line:
     if line == "Q": return 0
     if line == "q":
@@ -46,7 +48,7 @@ main args/List -> int:
     quit := line == "wq" or line.starts-with "wq "
     if quit: line = "w$line[2..]"
 
-    document = document.run-command input line --file-name=file-name --on-error=: | message |
+    document = document.run-command input line --file-name=file-name --regexps=regexps --on-error=: | message |
       report-error_ message
       continue
     if quit: return 0
@@ -175,9 +177,10 @@ class Document:
   /**
   Runs the $command, and returns the resulting document.
   Text for the command is read from the $input.
+  The $regexps remember the last regular expression between commands.
   The $global is given if the command is run by a 'g' or 'v' command.
   */
-  run-command input command/string --file-name/string --global/GlobalState_?=null [--on-error] -> Document:
+  run-command input command/string --file-name/string --regexps/RegexpState_ --global/GlobalState_?=null [--on-error] -> Document:
     state := State current-line line-count this
     parser := CommandParser command state
     c/Command := parser.parse on-error
@@ -209,7 +212,7 @@ class Document:
     // Internally 'from' is 0-based, and 'to' is non-inclusive.
     is-write := command == "w" or command.starts-with "w "
     valid := command == "a"
-        ? 0 <= to <= line-count and -1 <= from < line-count
+        ? 0 <= to <= line-count and (-1 <= from < line-count or from == to)
         : 0 <= from < to <= line-count
     // An empty document can be written.
     if is-write and line-count == 0 and from == 0 and to == 0: valid = true
@@ -286,7 +289,7 @@ class Document:
     if command.starts-with "s" and command.size > 2:
       substitution := global
           ? global.substitution command[1..] on-error
-          : parse-substitute command[1..] on-error
+          : parse-substitute command[1..] --regexps=regexps on-error
       last-matched-line/int? := null
       line-no := from - 1
       lines := Node.substitute old-lines: | line/string |
@@ -305,7 +308,7 @@ class Document:
       result.modified = true
       return result
     if is-global:
-      return run-global_ old-lines command more-lines --from=from --to=to --file-name=file-name on-error
+      return run-global_ old-lines command more-lines --from=from --to=to --file-name=file-name --regexps=regexps on-error
     if command == "":
       // Just moves to the numbered line and prints it.
       current-line = to - 1  // Internal lines are 0-based.
@@ -328,17 +331,14 @@ class Document:
     pass over the tree, without looking up the lines by number, and without
     creating intermediate documents.  The rest are left to $run-general-global_.
   */
-  run-global_ old-lines command/string more-lines/List --from/int --to/int --file-name/string [on-error] -> Document:
+  run-global_ old-lines command/string more-lines/List --from/int --to/int --file-name/string --regexps/RegexpState_ [on-error] -> Document:
     invert := command[0] == 'v'
     divider := command[1]
     if divider >= 'A' or divider == ' ':
       on-error.call "Invalid regexp delimiter"
       unreachable
     end := get-regexp-end command 2 --divider=divider on-error
-    if end == 2:
-      on-error.call "Empty regular expression"
-      unreachable
-    re := compile-regexp_ command[2..end] --case-sensitive on-error
+    re := regexps.compile command[2..end] --case-sensitive on-error
     matches := : | line/string | (re.has-matching line) != invert
 
     line-command := command[end + 1..]
@@ -359,7 +359,7 @@ class Document:
         if line == ".": break
         replacement = Node.append replacement line
     if not more-lines.is-empty:
-      return run-general-global_ commands re matches --from=from --to=to --file-name=file-name
+      return run-general-global_ commands regexps matches --from=from --to=to --file-name=file-name
 
     if line-command == "p" or line-command == "n":
       line-no := from
@@ -372,9 +372,11 @@ class Document:
 
     substitution/Substitution? := null
     if line-command.starts-with "s" and line-command.size > 2:
-      substitution = parse-substitute line-command[1..] --default-regexp=re on-error
+      substitution = parse-substitute line-command[1..] --regexps=regexps on-error
+      // The substitution has only been used if there is a matching line.
+      regexps.last = re
     else if line-command != "c" and line-command != "d":
-      return run-general-global_ commands re matches --from=from --to=to --file-name=file-name
+      return run-general-global_ commands regexps matches --from=from --to=to --file-name=file-name
 
     changed := false
     new-current-line/int? := null
@@ -392,6 +394,8 @@ class Document:
         new-current-line = line-no + (max 0 (Node.line-count (new-line or line)) - 1)
       line-no += Node.line-count (new-line or line)
       new-line
+
+    if substitution and new-current-line: regexps.last = substitution.re
 
     if not changed:
       if new-current-line: current-line = new-current-line
@@ -416,8 +420,8 @@ class Document:
   If there is an error in a command it is reported, and the changes made up to
     then are kept, like in ed.
   */
-  run-general-global_ commands/List re/regexp.RegExp --from/int --to/int --file-name/string [matches] -> Document:
-    state := GlobalState_ re
+  run-general-global_ commands/List regexps/RegexpState_ --from/int --to/int --file-name/string [matches] -> Document:
+    state := GlobalState_ regexps
     unvisited := Unvisited.wrap (Node.range root from to)
     first := Document (Node.replace root from to unvisited) this
     first.current-line = current-line
@@ -454,7 +458,7 @@ class Document:
     while command := input.read-line:
       // In a command list, an empty line prints the current line.
       if command == "": command = "p"
-      result = result.run-command input command --file-name=file-name --global=state --on-error=: | message |
+      result = result.run-command input command --file-name=file-name --regexps=state.regexps --global=state --on-error=: | message |
         on-error.call message
         return result
     return result
@@ -470,23 +474,35 @@ class ListReader_:
     if position_ == lines_.size: return null
     return lines_[position_++]
 
+// The last regular expression that was used.  An empty one means the last one.
+class RegexpState_:
+  last/regexp.RegExp? := null
+
+  compile re/string --case-sensitive/bool [on-error] -> regexp.RegExp:
+    if re == "":
+      if not last:
+        on-error.call "No previous regular expression"
+        unreachable
+    else:
+      last = compile-regexp_ re --case-sensitive=case-sensitive on-error
+    return last
+
 // State that is shared by the commands that are run by a 'g' command.
 class GlobalState_:
-  // Used for substitutions with an empty regular expression.
-  last-regexp/regexp.RegExp := ?
+  regexps/RegexpState_
   // Avoids compiling the same regular expressions for each line.
   substitutions_/Map ::= {:}
 
-  constructor .last-regexp:
+  constructor .regexps:
 
   substitution command/string [on-error] -> Substitution:
     result/Substitution := ?
     if command.size > 1 and command[0] == command[1]:
       // Depends on the last regexp, so it can't be reused.
-      result = parse-substitute command --default-regexp=last-regexp on-error
+      result = parse-substitute command --regexps=regexps on-error
     else:
-      result = substitutions_.get command --init=: parse-substitute command on-error
-    last-regexp = result.re
+      result = substitutions_.get command --init=: parse-substitute command --regexps=regexps on-error
+    regexps.last = result.re
     return result
 
 // Whether the line ends with a backslash that is not itself escaped.
@@ -700,8 +716,7 @@ class Substitution:
     return matched ? result : null
 
 // Parses the part of a substitute command that comes after the 's'.
-// The $default-regexp is used if the regular expression is empty.
-parse-substitute s/string --default-regexp/regexp.RegExp?=null [on-error] -> Substitution:
+parse-substitute s/string --regexps/RegexpState_ [on-error] -> Substitution:
   divider := s[0]
   if divider >= 'A':
     on-error.call "Invalid regexp delimiter"
@@ -712,7 +727,6 @@ parse-substitute s/string --default-regexp/regexp.RegExp?=null [on-error] -> Sub
 
   repl /string := ?
   flags /string := ?
-  backslash-found := false
   case-sensitive /bool := ?
 
   if i + 1 == s.size:
@@ -728,7 +742,6 @@ parse-substitute s/string --default-regexp/regexp.RegExp?=null [on-error] -> Sub
         post-backslash = false
       else if s[i] == '\\':
         post-backslash = true
-        backslash-found = true
       else if s[i] == divider:
         break
     if post-backslash:
@@ -738,19 +751,9 @@ parse-substitute s/string --default-regexp/regexp.RegExp?=null [on-error] -> Sub
     flags = (i == s.size) ? "" : s[i + 1 ..]
     case-sensitive = not (parse-flag_ "i" flags: flags = it)
 
-  // Compile the regexp.
-  parsed/regexp.RegExp := (re == "" and default-regexp)
-      ? default-regexp
-      : compile-regexp_ re --case-sensitive=case-sensitive on-error
-  number-of-captures := parsed.number-of-captures
-
-  // Now we have parsed the regexp and know the number of captures we can parse
-  // the replacement string for real.
-  replacer /Lambda := ?
-  if not backslash-found:
-    replacer = :: repl
-  else:
-    replacer = parse-replace-string_ repl number-of-captures
+  parsed := regexps.compile re --case-sensitive=case-sensitive on-error
+  // The replacement string can be parsed now that the number of captures is known.
+  replacer := parse-replace-string_ repl parsed.number-of-captures
 
   global := parse-flag_ "g" flags: flags = it
   match-number := 1
@@ -760,56 +763,41 @@ parse-substitute s/string --default-regexp/regexp.RegExp?=null [on-error] -> Sub
     unreachable
   return Substitution parsed replacer --global=global --match-number=match-number
 
+// Returns a lambda that takes a match, and returns the replacement for it.
+// In the string, '&' is the matched text, '\\1' is the first group, and a
+// backslash before any other character makes it literal.
 parse-replace-string_ repl/string number-of-captures/int -> Lambda:
-  chars /List? := []
-  capture-found := false
-  after-backslash := false
-  for i := 0 ; i < repl.size; i++:
-    if after-backslash:
-      after-backslash = false
-      valid-capture := false
+  // Strings are literal text, and integers are groups.  Group 0 is the match.
+  parts := []
+  start := 0  // Of the literal text that has not been added yet.
+  i := 0
+  while i < repl.size:
+    if repl[i] == '&':
+      parts.add repl[start..i]
+      parts.add 0
+      i++
+      start = i
+    else if repl[i] == '\\':
+      parts.add repl[start..i]
+      i++
       j := i
-      while j < repl.size and '0' <= repl[j] <= '9' and j - i < 10:
-        j++
-      if j != i:
-        capture-number := int.parse repl[i..j]
-        if 0 < capture-number <= number-of-captures:
-          i = j - 1
-          chars.add -capture-number
-          capture-found = true
-          valid-capture = true
-      if not valid-capture:
-        chars.add repl[i]
-      continue
-    if repl[i] == '\\':
-      after-backslash = true
-      continue
-    if chars: chars.add repl[i]
-  if not capture-found:
-    substitution := ByteArray chars.size: chars[it]
-    str := substitution.to-string
-    return :: str
-  else:
-    return construct-replace-function chars
+      while j < repl.size and '0' <= repl[j] <= '9' and j - i < 10: j++
+      group := j == i ? 0 : int.parse repl[i..j]
+      if 0 < group <= number-of-captures:
+        parts.add group
+        i = j
+        start = i
+      else:
+        // The character after the backslash is literal.
+        start = i
+        i++
+    else:
+      i++
+  parts.add repl[start..]
 
-construct-replace-function chars/List -> Lambda:
-  // Always one more string than index.
-  strings := []
-  indexes := []
-  start := 0
-  for i := 0; i < chars.size; i++:
-    if chars[i] < 0:
-      substitution := ByteArray i - start: chars[start + it]
-      strings.add substitution.to-string
-      indexes.add chars[i]
-      start = i + 1
-  substitution := ByteArray chars.size - start: chars[start + it]
-  strings.add substitution.to-string
+  if not (parts.any: it is int):
+    text := parts.join ""
+    return :: text
   return :: | match/regexp.Match |
-    result := []
-    for i := 0; i < strings.size - 1; i++:
-      result.add strings[i]
-      // A group that didn't take part in the match is replaced with nothing.
-      result.add (match[-indexes[i]] or "")
-    result.add strings[strings.size - 1]
-    result.join ""  // Return value of lambda.
+    // A group that didn't take part in the match is replaced with nothing.
+    (parts.map: it is int ? (match[it] or "") : it).join ""

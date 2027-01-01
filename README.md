@@ -1,1 +1,31 @@
 Just a bit of fun, writing a text editor to relax.
+
+## Differences from ed
+
+The line editor, `ted`, follows GNU ed.  It deliberately differs in these ways:
+
+- Regular expressions have the syntax of GNU sed without `-E`.  For example,
+  `\t` is a tab.
+- `%` in the replacement of an `s` command has no special meaning.  In ed a
+  replacement that is just `%` means the previous replacement.
+- `s/re/text` without the final delimiter doesn't print the line.
+- `s/a*/text/g` works even if there are empty matches, like in sed.  In ed it is
+  an error.
+- `0a` without any text moves to line 1, since there is no line 0 to move to.
+- If there is an error in a `g` or `v` command itself, the rest of its command
+  list is skipped.  In ed, the remaining lines are run as commands.
+- Errors are always followed by a message, as if the `H` command had been used.
+
+These parts of ed are not implemented:
+
+- The commands `e`, `E`, `f`, `G`, `h`, `H`, `i`, `k`, `l`, `m`, `P`, `r`, `t`,
+  `u`, `V`, `W`, `x`, `y`, `z`, `=`, `!` and `#`, and an empty line to go to the
+  next line.
+- The addresses `/re/`, `?re?` and `'a`, spaces in addresses, more than one
+  offset (`1+1+1`), and more than two addresses (`1,2,3p`).
+- Suffixes that print the line, as in `dp`.
+- For `s`: the flags `I` (use `i`), `l`, `n` and `p`, repeating the last
+  substitution, and newlines in the replacement.
+- For `g` and `v`: the flag `I`, leaving out the final delimiter, and `q` in the
+  command list.
+- Letters and the characters ``[ ] ^ _ ` { | } ~`` as delimiters.
