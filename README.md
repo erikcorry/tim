@@ -15,11 +15,15 @@ The line editor, `ted`, follows GNU ed.  It deliberately differs in these ways:
   move to.  For the same reason, `0;` only affects where a search starts.
 - If there is an error in a `g` or `v` command itself, the rest of its command
   list is skipped.  In ed, the remaining lines are run as commands.
+- `u` can be repeated to undo more changes, and `U` redoes them.  In ed, the
+  second `u` undoes the first one.  They can't be used in a command list.
+- After an undo, the document only counts as saved if it is the version that was
+  written.  In ed, `q` doesn't warn if you write, undo and quit.
 - Errors are always followed by a message, as if the `H` command had been used.
 
 These parts of ed are not implemented:
 
-- The commands `e`, `E`, `f`, `G`, `h`, `H`, `k`, `l`, `P`, `r`, `u`, `V`,
+- The commands `e`, `E`, `f`, `G`, `h`, `H`, `k`, `l`, `P`, `r`, `V`,
   `W`, `z`, `=`, `!` and `#`, and an empty line to go to the next line.
 - The address `'a`, spaces in addresses, more than one
   offset (`1+1+1`), and more than two addresses (`1,2,3p`).

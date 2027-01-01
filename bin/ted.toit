@@ -33,12 +33,12 @@ main args/List -> int:
   // unsaved changes.  Repeating it quits anyway.
   quit-refused := false
 
-  editor := EditorState_
+  editor := EditorState_ document
 
   while line := input.read-line:
     if line == "Q": return 0
     if line == "q":
-      if not document.modified or quit-refused: return 0
+      if not (editor.is-modified document) or quit-refused: return 0
       print "? Warning: buffer modified"
       quit-refused = true
       continue
@@ -53,7 +53,7 @@ main args/List -> int:
       continue
     if quit: return 0
 
-  if document.modified: print "?"  // Emulate exiting question mark of ed.
+  if editor.is-modified document: print "?"  // Emulate exiting question mark of ed.
   return 0
 
 report-error_ message -> none:
@@ -97,20 +97,22 @@ class Document:
   // String: Single-line document.
   // Node: Multi-line document.
   root := NullNode.instance
+  // The version before the last change, for undo.
   previous /Document? := null
+  // The version after the next change, for redo.  If there is a new change after
+  // an undo it is replaced.
   next /Document?  := null
+  // Each version remembers the last current line it had, so an undo goes back to
+  // the line where the change was made from.
   current-line/int := 0
-  modified := false
 
   dump_ -> string:
     if root is string: return root
     return root.dump_
 
   constructor .root .previous:
-    modified = previous ? previous.modified : false
 
   constructor left right .previous:
-    modified = previous ? previous.modified : false
     if left is NullNode:
       root = right
     else if right is NullNode:
@@ -231,6 +233,19 @@ class Document:
         if not line: break
         more-lines.add line
 
+    if command == "u" or command == "U":
+      if global:
+        on-error.call "Cannot use '$command' in a command list"
+        unreachable
+      if from or to or parser.error:
+        on-error.call (parser.error or "Unexpected address")
+        unreachable
+      version := command == "u" ? previous : next
+      if not version:
+        on-error.call "Nothing to $(command == "u" ? "undo" : "redo")"
+        unreachable
+      return version
+
     if parser.error:
       on-error.call parser.error
       unreachable
@@ -275,7 +290,7 @@ class Document:
         on-error.call "Cannot write '$name': $exception"
         unreachable
       print buffer.size
-      if from == 0 and to == line-count: modified = false
+      if from == 0 and to == line-count: editor.saved = this
       return this  // No change to document.
 
     // Print the range.
@@ -313,6 +328,11 @@ class Document:
         unreachable
       // Lines that are moved or copied are not visited by a 'g' command.
       lines := Node.remove-unvisited old-lines
+      if is-move and (destination == from or destination == to):
+        // The lines are already there, so there is no change to the document.
+        if global: root = Node.replace root from to lines
+        current-line = to - 1
+        return this
       if not is-move: return put_ root lines destination
       if destination >= to: destination -= to - from
       return put_ (Node.replace root from to NullNode.instance) lines destination
@@ -322,7 +342,6 @@ class Document:
       next = result
       result.current-line = from
       if to == line-count: result.current-line--
-      result.modified = true
       return result
     if command == "a" or command == "i" or command == "c":
       text := read-text_ input
@@ -337,7 +356,6 @@ class Document:
       // If the lines were just deleted, go to the line after them.
       if command == "c" and text is NullNode and to < line-count: result.current-line++
       if result.current-line < 0: result.current-line = 0
-      result.modified = true
       return result
     if command == "j":
       if to - from == 1: return this  // Nothing to join.
@@ -348,7 +366,6 @@ class Document:
       result := Document (Node.replace root from to replacement) this
       next = result
       result.current-line = from
-      result.modified = true
       return result
     if command.starts-with "s" and command.size > 2:
       substitution := global
@@ -371,7 +388,6 @@ class Document:
       result := Document (Node.replace root from to lines) this
       next = result
       result.current-line = last-matched-line
-      result.modified = true
       return result
     if is-global:
       return run-global_ old-lines command more-lines --from=from --to=to --file-name=file-name --editor=editor on-error
@@ -392,7 +408,6 @@ class Document:
     result := Document (Node.limit-depth (Node.replace new-root at at lines)) this
     next = result
     result.current-line = at + (Node.line-count lines) - 1
-    result.modified = true
     return result
 
   /**
@@ -481,7 +496,6 @@ class Document:
     // The replacement text can make the tree deeper.
     if line-command == "c": result.root = Node.rebalance result.root 20
     result.current-line = min new-current-line (result.line-count - 1)
-    result.modified = true
     return result
 
   /**
@@ -519,7 +533,7 @@ class Document:
     if identical document first:
       // No change to document, but it can have been written.
       current-line = document.current-line
-      modified = document.modified
+      if identical editor.saved document: editor.saved = this
       return this
     document.root = Node.remove-unvisited document.root
     next = document
@@ -551,6 +565,9 @@ class ListReader_:
 
 // State that is kept between commands, but is not part of the document.
 class EditorState_:
+  // The version of the document that was last read or written.
+  saved/Document := ?
+
   // The regular expression that was used last.  An empty one means this one.
   last-regexp/regexp.RegExp? := null
   // The lines that were last yanked, changed or deleted: A string or a Node.
@@ -559,6 +576,11 @@ class EditorState_:
 
   static MAX-CACHED_ ::= 100
   cache_/Map ::= {:}
+
+  constructor .saved:
+
+  is-modified document/Document -> bool:
+    return not identical document saved
 
   cut-buffer: return cut-buffer_
 

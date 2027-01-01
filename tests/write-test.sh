@@ -42,6 +42,10 @@ check "changed by g"     'a\nb\n'     'g/a/d\nq\nw\nq\n'     'b\n'        \
     '4\n? Warning: buffer modified\n2\n'
 check "no text"          'a\nb\n'     '1i\n.\n2a\n.\nq\n1p\n'   'a\nb\n'     '4\n'
 check "insert"           ''           'i\n.\na\n.\ni\nb\n.\ni\na\n.\nw\nq\n' 'a\nb\n' '0\n4\n'
+check "undo"             'a\nb\n'     '1d\nu\nq\n1p\n'         'a\nb\n'     '4\n'
+check "undo after write" 'a\nb\n'     '1d\nw\nu\nq\nU\nq\n1p\n' 'b\n'       \
+    '4\n2\n? Warning: buffer modified\n'
+check "move nowhere"     'a\nb\n'     '1m1\n1m0\nq\n1p\n'   'a\nb\n'     '4\n'
 check "empty document"   'a\nb\n'     '1,2d\nw\nq\n1p\n'        ''           '4\n0\n'
 check "carriage return"  'a\r\nb\r\n' '2s/b/c/\nwq\n'           'a\r\nc\r\n' '6\n6\n'
 check "missing newline"  'a\nb'       'wq\n'                    'a\nb\n'     '4\n4\n'
