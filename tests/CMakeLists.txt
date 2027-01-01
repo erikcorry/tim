@@ -78,5 +78,14 @@ add_test(
 )
 set_tests_properties("write-test" PROPERTIES TIMEOUT ${TEST_TIMEOUT})
 
+# Compares random scripts with the Unix version.  Not a part of the normal tests,
+# since it is different each time.
+add_custom_target(
+  random-check
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/random-test.py ${CMAKE_BINARY_DIR}/ted${CMAKE_EXECUTABLE_SUFFIX}
+  DEPENDS build_binaries
+  USES_TERMINAL
+)
+
 # add_gold_tests(TIM_TESTS tim vi)
 # add_unix_tests(VI_TESTS tim vi)
