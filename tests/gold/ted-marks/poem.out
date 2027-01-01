@@ -1,0 +1,40 @@
+133
+? Invalid address
+2	That floats on high o'er vales and hills,
+2	>> This floats on high o'er vales and hills,
+1	I wandered lonely as a cloud,>> This floats on high o'er vales and hills,When all at once I saw a crowd,
+2	This floats on high o'er vales and hills,When all at once I saw a crowd,
+3	This on high o'er vales and hills,When all at once I saw a crowd,
+? No line has the mark 'a'
+2	This on high o'er vales and hills,When all at once I saw a crowd,
+2	This on high o'er vales and hills,When all at once I saw a crowd,
+5	I wandered lonely as a cloud,>> 
+5	I wandered lonely as a cloud,>> 
+This on high o'er vales and hills,When all at once I saw a crowd,
+ ╭This on high o'er vales and hills,When all at once I saw a crowd,
+╭┤
+┤╰floats
+│╭A host, of golden daffodils;
+╰┤╭This on high o'er vales and hills,When all at once I saw a crowd,
+  ╰('a'b)I wandered lonely as a cloud,>> 
+
+2	new two
+3	new three
+2	just one
+2	just one
+3	new three
+2	just one
+4	I wandered lonely as a cloud,>> 
+8	I wandered lonely as a cloud,>> 
+8	just one
+8	just one
+? Invalid mark: ''
+? Invalid mark: '1'
+? Invalid mark: 'A'
+? Invalid mark: ' a'
+? Invalid command suffix: 'x'
+? Invalid address
+? Invalid mark: ''
+? Invalid mark: '1p'
+? No line has the mark 'z'
+? No line has the mark 's'

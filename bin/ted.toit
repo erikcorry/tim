@@ -371,6 +371,9 @@ class Document:
       from = to - 1
       valid = 0 <= from < line-count
     // Only the last address matters, and it can be line 0.
+    if command.starts-with "k":
+      from = to - 1
+      valid = 0 <= from < line-count
     is-comment := command.starts-with "#"
     if command == "=" or is-comment: valid = 0 <= to <= line-count
     // An empty document can be written.
@@ -455,6 +458,20 @@ class Document:
         from++
       current-line = to - 1
       return this  // No change to document.
+    if command.starts-with "k":
+      mark := command.size > 1 ? (mark-bit_ command[1]) : null
+      if not mark:
+        on-error.call "Invalid mark: '$command[1..]'"
+        unreachable
+      suffix := parse-print-suffix_ command[2..]
+      if not suffix:
+        on-error.call "Invalid command suffix: '$command[2..]'"
+        unreachable
+      editor.print-suffix = suffix
+      // Like the current line, the marks belong to this version of the document,
+      // and setting one is not a change that can be undone.
+      root = Node.set-mark root (to - 1) mark
+      return this  // No change to the text.
     if command == "D":
       // Dump document tree.
       if old-lines is string:
@@ -500,7 +517,9 @@ class Document:
       if text is NullNode and command != "c":
         go-to-addressed-line_ addressed-line
         return this  // No change to document.
-      if command == "c": editor.cut old-lines
+      if command == "c":
+        editor.cut old-lines
+        text = Node.inherit-marks old-lines text
       result := Document (Node.replace root from to text) this
       next = result
       result.current-line = from + (Node.line-count text) - 1
@@ -510,10 +529,7 @@ class Document:
     if command == "j":
       if to - from == 1: return this  // Nothing to join.
       editor.cut old-lines
-      to-join := []
-      do old-lines: to-join.add it
-      replacement := to-join.join ""
-      result := Document (Node.replace root from to replacement) this
+      result := Document (Node.replace root from to (Node.join old-lines)) this
       next = result
       result.current-line = from
       return result
@@ -526,12 +542,12 @@ class Document:
       last-matched-line/int? := null
       // The line number in the new document.
       line-no := from
-      lines := Node.substitute old-lines: | line/string |
-        substituted := substitution.apply line
+      lines := Node.substitute old-lines: | line/string leaf |
+        substituted := substitution.apply leaf
         line-no += Node.line-count (substituted or line)
         if substituted:
           last-matched-line = line-no - 1
-          editor.cut line
+          editor.cut leaf
         substituted  // Null if the line is unchanged.
       if not last-matched-line:
         // A 'g' command continues with the next command.
@@ -564,7 +580,9 @@ class Document:
     current-line = min (max 0 line) (line-count - 1)
 
   // Returns a new document with the lines after the first $at lines of the root.
+  // The lines keep their marks, except for those that are already in the root.
   put_ new-root lines at/int -> Document:
+    lines = Node.remove-marks lines (Node.marks new-root)
     result := Document (Node.limit-depth (Node.replace new-root at at lines)) this
     next = result
     result.current-line = at + (Node.line-count lines) - 1
@@ -640,11 +658,11 @@ class Document:
     new-current-line/int? := null
     // The line number in the new document.
     line-no := from
-    lines := Node.substitute old-lines: | line/string |
+    lines := Node.substitute old-lines: | line/string leaf |
       new-line/any := null  // A string or a Node, or null if unchanged.
       if matches.call line:
         if substitution:
-          new-line = substitution.apply line
+          new-line = substitution.apply leaf
           suffix := substitution.print-suffix
           // The line is printed even if it is unchanged, like in ed.
           if suffix != "":
@@ -652,9 +670,10 @@ class Document:
             last-line := new-line is Node ? (new-line.line last) : (new-line or line)
             print-line_ (line-no + last) last-line --format=suffix
         else:
-          new-line = replacement
-        if new-line: changed = true
-        if new-line: editor.cut line
+          new-line = Node.inherit-marks leaf replacement
+        if new-line:
+          changed = true
+          editor.cut leaf
         // The last of the new lines, or the line after a deleted line.
         new-current-line = line-no + (max 0 (Node.line-count (new-line or line)) - 1)
       line-no += Node.line-count (new-line or line)
@@ -715,6 +734,8 @@ class Document:
     if not first.is-modified: edited-file.saved = this
     if identical document first:
       current-line = document.current-line
+      // The commands can have set marks.
+      root = Node.remove-unvisited document.root
       return this  // No change to document.
     document.root = Node.remove-unvisited document.root
     next = document
@@ -810,6 +831,12 @@ class GlobalState_:
       // Depends on the last substitution or regexp, so it can't be reused.
       return parse-substitute command --editor=editor on-error
     return substitutions_.get command --init=: parse-substitute command --editor=editor on-error
+
+// The bit for the mark with the given name in the bitmaps of the nodes.  Returns
+// null if the name is not a lower case letter.
+mark-bit_ name/int? -> int?:
+  if not name or not 'a' <= name <= 'z': return null
+  return 1 << (name - 'a')
 
 // Whether the line ends with a backslash that is not itself escaped.
 ends-with-continuation_ line/string -> bool:
@@ -909,7 +936,8 @@ read-text_ input:
     text = append-line_ text line
   return text
 
-append-line_ text line/string:
+// The line is a string or a MarkedLine.
+append-line_ text line:
   return Node.rebalance (Node.append text line) 20
 
 DEFAULT-ADDRESS_ ::= {
@@ -1069,6 +1097,23 @@ class CommandParser:
     error = "No match"
     return 1
 
+  // Parses the name of a mark, and returns the 1-based number of the line that has
+  // it.  If there is an error it is recorded, and the result is an arbitrary
+  // line number.
+  parse-mark -> int:
+    start := pos
+    name := char
+    if name: pos++
+    if error: return 1
+    mark := mark-bit_ name
+    if not mark:
+      error = "Invalid mark: '$line[start..]'"
+      return 1
+    found := Node.find-mark state.document.root mark
+    if found: return found + 1
+    error = "No line has the mark '$(%c name)'"
+    return 1
+
   // Parses the range part and returns the 1-based literal line number.
   parse-range-part -> int?:
     skip-blanks
@@ -1081,6 +1126,8 @@ class CommandParser:
       base = state.current-line + 1  // Add 1 because current-line is 0-based.
     else if char == '/' or char == '?':
       base = parse-search
+    else if consume '\'':
+      base = parse-mark
     else:
       if char == '+' or char == '-':
         base = state.current-line + 1
@@ -1172,7 +1219,7 @@ compile-regexp_ re/string --case-sensitive/bool [on-error] -> regexp.RegExp:
 class Substitution:
   re/regexp.RegExp
   replacement/string
-  replacer_/Lambda
+  replacer_/Replacer_
   // Whether to replace all matches, or just the one given by $match-number.
   global/bool
   match-number/int
@@ -1180,29 +1227,58 @@ class Substitution:
 
   constructor .re .replacement --.global --.match-number --.print-suffix:
     // The string can only be parsed when the number of captures is known.
-    replacer_ = parse-replace-string_ replacement re.number-of-captures
+    replacer_ = Replacer_ replacement re.number-of-captures
 
   // Whether lines are split.
   is-multi-line -> bool: return replacement.contains "\n"
 
+  // For lines without marks, which is nearly all of them.  Never modified.
+  static NO-POSITIONS_ ::= {:}
+
+  // The line is a string or a MarkedLine.
   // Returns the new line, or a Node if it was split into several lines.
   // Returns null if there was no match.
-  apply line/string:
-    result := apply_ line
-    if not result or not is-multi-line: return result
+  apply line:
+    text/string := line is MarkedLine ? line.text : line
+    // The marks stay with their text.
+    old-positions/Map := line is MarkedLine ? line.positions : NO-POSITIONS_
+    positions := old-positions.is-empty ? old-positions : old-positions.copy
+    growth := 0  // From the replacements so far.
+    result := apply_ text: | match/regexp.Match replacement/string |
+      old-positions.do: | mark position |
+        if position >= match.end-index:
+          positions[mark] += replacement.size - (match.end-index - match.index)
+        else if position >= match.index:
+          positions[mark] = match.index + growth + (replacer_.new-position match position)
+      growth += replacement.size - (match.end-index - match.index)
+    if not result: return null
+    if not is-multi-line: return MarkedLine.create result positions
+
     lines := NullNode.instance
-    result.split "\n": lines = append-line_ lines it
+    start := 0
+    result.split "\n": | part/string |
+      end := start + part.size
+      in-part := {:}
+      positions.do: | mark position |
+        if start <= position <= end: in-part[mark] = position - start
+      lines = append-line_ lines (MarkedLine.create part in-part)
+      start = end + 1
     return lines
 
-  apply_ line/string -> string?:
+  // Calls the block with each match and its replacement, from left to right.
+  apply_ line/string [block] -> string?:
     if not global:
       match/regexp.Match? := nth-match_ re line match-number
       if not match: return null
-      return line[..match.index] + (replacer_.call match) + line[match.end-index..]
+      new-text := replacer_.text match
+      block.call match new-text
+      return line[..match.index] + new-text + line[match.end-index..]
     matched := false
     result := re.replace line --all: | match/regexp.Match |
       matched = true
-      replacer_.call match
+      new-text := replacer_.text match
+      block.call match new-text
+      new-text
     return matched ? result : null
 
 // Parses the part of a substitute command that comes after the 's'.
@@ -1260,41 +1336,69 @@ parse-repeat_ flags/string --editor/EditorState_ [on-error] -> Substitution:
   if print-suffix == "": print-suffix = last.print-suffix
   return Substitution re last.replacement --global=global --match-number=match-number --print-suffix=print-suffix
 
-// Returns a lambda that takes a match, and returns the replacement for it.
+// The replacement string of an 's' command.
 // In the string, '&' is the matched text, '\\1' is the first group, and a
 // backslash before any other character makes it literal.
-parse-replace-string_ repl/string number-of-captures/int -> Lambda:
+class Replacer_:
   // Strings are literal text, and integers are groups.  Group 0 is the match.
-  parts := []
-  start := 0  // Of the literal text that has not been added yet.
-  i := 0
-  while i < repl.size:
-    if repl[i] == '&':
-      parts.add repl[start..i]
-      parts.add 0
-      i++
-      start = i
-    else if repl[i] == '\\':
-      parts.add repl[start..i]
-      i++
-      j := i
-      while j < repl.size and '0' <= repl[j] <= '9' and j - i < 10: j++
-      group := j == i ? 0 : int.parse repl[i..j]
-      if 0 < group <= number-of-captures:
-        parts.add group
-        i = j
-        start = i
-      else:
-        // The character after the backslash is literal.
-        start = i
-        i++
-    else:
-      i++
-  parts.add repl[start..]
+  parts_/List
+  // The replacement if it doesn't depend on the match.
+  literal_/string?
 
-  if not (parts.any: it is int):
-    text := parts.join ""
-    return :: text
-  return :: | match/regexp.Match |
+  constructor replacement/string number-of-captures/int:
+    parts_ = parse_ replacement number-of-captures
+    literal_ = (parts_.any: it is int) ? null : (parts_.join "")
+
+  text match/regexp.Match -> string:
+    if literal_: return literal_
+    return (parts_.map: part-text_ it match).join ""
+
+  /**
+  Finds the place where a character of the match is in the replacement.
+  The $position is relative to the start of the line, and the result is relative
+    to the start of the replacement.
+  If the character is not copied to the replacement, returns 0.
+  */
+  new-position match/regexp.Match position/int -> int:
+    result := 0
+    parts_.do: | part |
+      if part is int:
+        start := match.index part
+        if start and start <= position < (match.end-index part):
+          return result + position - start
+      result += (part-text_ part match).size
+    return 0
+
+  static part-text_ part match/regexp.Match -> string:
+    if part is string: return part
     // A group that didn't take part in the match is replaced with nothing.
-    (parts.map: it is int ? (match[it] or "") : it).join ""
+    return match[part] or ""
+
+  static parse_ repl/string number-of-captures/int -> List:
+    parts := []
+    start := 0  // Of the literal text that has not been added yet.
+    i := 0
+    while i < repl.size:
+      if repl[i] == '&':
+        parts.add repl[start..i]
+        parts.add 0
+        i++
+        start = i
+      else if repl[i] == '\\':
+        parts.add repl[start..i]
+        i++
+        j := i
+        while j < repl.size and '0' <= repl[j] <= '9' and j - i < 10: j++
+        group := j == i ? 0 : int.parse repl[i..j]
+        if 0 < group <= number-of-captures:
+          parts.add group
+          i = j
+          start = i
+        else:
+          // The character after the backslash is literal.
+          start = i
+          i++
+      else:
+        i++
+    parts.add repl[start..]
+    return parts

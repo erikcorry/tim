@@ -28,6 +28,10 @@ The line editor, `ted`, follows GNU ed.  It deliberately differs in these ways:
   ed, they can't be undone.
 - `e` keeps the cut buffer, so lines can be copied from one file to another with
   `y`, `e` and `x`.
+- A mark stays with its text when a line is edited, joined, split, or cut and put
+  back with `x`.  In ed, changing or deleting a line removes its marks.
+- The marks belong to the version of the document, so `u` also restores the marks
+  that version had.  In ed, a mark that was set after the change survives `u`.
 - After a warning about unsaved changes, `q` or `e` only works if it is the next
   command.  In ed, there can be other commands that don't change anything first.
 - If `e` can't read a file that exists, you keep the document you had.  In ed, you
@@ -36,9 +40,8 @@ The line editor, `ted`, follows GNU ed.  It deliberately differs in these ways:
 
 These parts of ed are not implemented:
 
-- The commands `G`, `h`, `H`, `k`, `P`, `V` and `!`, and using `!` and a command
+- The commands `G`, `h`, `H`, `P`, `V` and `!`, and using `!` and a command
   instead of a file name.
-- The address `'a`.
 - For `g` and `v`: leaving out the final delimiter, and `q` in the
   command list.
 - Letters and the characters ``[ ] ^ _ ` { | } ~`` as delimiters.

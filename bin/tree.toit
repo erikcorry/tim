@@ -65,12 +65,12 @@ abstract class Node:
     count := line-count root
     if not 0 <= from <= to <= count: throw "Invalid range $from-$to"
     if from == 0 and to == count: return lines
-    if root is string:
+    if is-line_ root:
       // Nothing is replaced, so this is an insertion.
       return from == 0 ? (append lines root) : (append root lines)
     if root is Unvisited:
       child := root.child
-      if child is string:
+      if is-line_ child:
         return from == 0 ? (append lines root) : (append root lines)
       return replace_ (Unvisited.wrap child.left) (Unvisited.wrap child.right) from to lines
     return replace_ root.left root.right from to lines
@@ -89,10 +89,12 @@ abstract class Node:
   Replaces each line with the result of calling the $block on it.
   The block can return a string, or a Node with any number of lines, including
     NullNode, which removes the line.  If it returns null the line is unchanged.
+  The second argument to the block is the line as it is in the tree, which is a
+    $MarkedLine if it has marks.  It is up to the block to keep them.
   */
   static substitute root [block]:
     if root is string:
-      result := block.call root
+      result := block.call root root
       return result == null ? root : result
     return root.substitute block
 
@@ -102,6 +104,8 @@ abstract class Node:
       block.call root
     else if root is Unvisited:
       do-reversed root.child block
+    else if root is MarkedLine:
+      block.call root.text
     else if root is BinaryNode:
       do-reversed root.right block
       do-reversed root.left block
@@ -142,6 +146,98 @@ abstract class Node:
     if not has-unvisited root: return root
     return BinaryNode (remove-unvisited root.left) (remove-unvisited root.right)
 
+  /// Whether the $root is a single line, that can't be split further.
+  static is-line_ root -> bool:
+    return root is string or root is MarkedLine
+
+  /// The bitmap of the marks that are on lines in the tree.
+  static marks root -> int:
+    if root is string: return 0
+    return root.marks
+
+  /**
+  Returns the zero-based number of the line that has the $mark, or null if there
+    is none.
+  The $mark is a bitmap with a single bit.
+  */
+  static find-mark root mark/int -> int?:
+    if (marks root) & mark == 0: return null
+    line-number := 0
+    while true:
+      if root is Unvisited: root = root.child
+      if root is MarkedLine: return line-number
+      if (marks root.left) & mark != 0:
+        root = root.left
+      else:
+        line-number += line-count root.left
+        root = root.right
+
+  /**
+  Returns a tree where the zero-based line $at has the $mark at its start, and no
+    other line has it.
+  */
+  static set-mark root at/int mark/int:
+    return add-mark_ (remove-marks root mark) at mark
+
+  static add-mark_ root at/int mark/int:
+    if root is string: return MarkedLine root {mark: 0}
+    if root is MarkedLine:
+      positions/Map := root.positions.copy
+      positions[mark] = 0
+      return MarkedLine root.text positions
+    if root is Unvisited: return Unvisited.wrap (add-mark_ root.child at mark)
+    left-count := line-count root.left
+    if at < left-count: return BinaryNode (add-mark_ root.left at mark) root.right
+    return BinaryNode root.left (add-mark_ root.right (at - left-count) mark)
+
+  /**
+  Returns the tree without the marks that are in the bitmap $unwanted.
+  Only rebuilds the parts of the tree that have them.
+  */
+  static remove-marks root unwanted/int:
+    if (marks root) & unwanted == 0: return root
+    if root is MarkedLine:
+      return MarkedLine.create root.text (root.positions.filter: | mark _ | mark & unwanted == 0)
+    if root is Unvisited: return Unvisited.wrap (remove-marks root.child unwanted)
+    return BinaryNode (remove-marks root.left unwanted) (remove-marks root.right unwanted)
+
+  /**
+  Returns the $lines with the marks of the $old lines that they replace.
+  Each mark goes to the start of the line in the same place, or the last one if
+    there are not enough lines.
+  */
+  static inherit-marks old lines:
+    count := line-count lines
+    remaining := marks old
+    if count == 0: return lines
+    while remaining != 0:
+      mark := remaining & -remaining
+      remaining ^= mark
+      lines = set-mark lines (min (find-mark old mark) (count - 1)) mark
+    return lines
+
+  /// Joins the lines to a single line, where the marks are on the same text.
+  static join root:
+    parts := []
+    positions := {:}
+    size := 0
+    do-leaves_ root: | leaf |
+      text/string := leaf is MarkedLine ? leaf.text : leaf
+      if leaf is MarkedLine:
+        leaf.positions.do: | mark position | positions[mark] = size + position
+      parts.add text
+      size += text.size
+    return MarkedLine.create (parts.join "") positions
+
+  static do-leaves_ root [block] -> none:
+    if is-line_ root:
+      block.call root
+    else if root is Unvisited:
+      do-leaves_ root.child block
+    else if root is BinaryNode:
+      do-leaves_ root.left block
+      do-leaves_ root.right block
+
   static append root lines:
     if root is NullNode: return lines
     if lines is NullNode: return root
@@ -179,6 +275,7 @@ abstract class Node:
 class NullNode extends Node:
   line-count -> int: return 0
   depth -> int: return 0
+  marks -> int: return 0
 
   stringify -> string: return "(nullnode)"
 
@@ -205,6 +302,61 @@ class NullNode extends Node:
 
   rebalance_ limit/int --force-single-answer/bool -> List:
     return [NullNode.instance, this, NullNode.instance]
+
+/**
+A line that has one or more marks.
+
+There is at most one line in a document with a given mark.  Lines keep their
+  marks when they are moved, but the marks must be removed from a copy of lines
+  that are still in the document.  See $Node.remove-marks.
+
+A mark has a position in the line, so that it stays with the same text when the
+  line is edited, joined or split.
+*/
+class MarkedLine extends Node:
+  text/string
+  // A bitmap, which is never 0.
+  marks/int
+  // Maps from each mark, as a bitmap with a single bit, to the index in the text.
+  // An index can be at the end of the text.  The map is never modified.
+  positions/Map
+
+  constructor .text .positions:
+    bits := 0
+    positions.do --keys: bits |= it
+    marks = bits
+
+  /// Returns a plain string if there are no marks.
+  static create text/string positions/Map:
+    return positions.is-empty ? text : (MarkedLine text positions)
+
+  line-count -> int: return 1
+  depth -> int: return 1
+
+  rebalance limit/int -> Node: return this
+
+  do [block] -> none: block.call text
+
+  line n/int -> string:
+    if n != 0: throw "Invalid line"
+    return text
+
+  range from/int to/int -> Node:
+    if from != 0 or to != 1: throw "Invalid range"
+    return this
+
+  substitute [block]:
+    result := block.call text this
+    return result == null ? this : result
+
+  dump_ -> string:
+    return dump_ "" "" "" "" ""
+
+  dump_ p1/string p2/string parent-connector/string p4/string p5/string -> string:
+    names := ""
+    positions.do: | mark position |
+      names += "'$(%c 'a' + mark.count-trailing-zeros)$(position == 0 ? "" : "+$position")"
+    return "$parent-connector($names)$text\n"
 
 /**
 A part of the tree with lines that a 'g' command has not reached yet.
@@ -234,6 +386,7 @@ class Unvisited extends Node:
         wrap-after root.right (max 0 (count - left-count))
 
   line-count -> int: return Node.line-count child
+  marks -> int: return Node.marks child
 
   // Rebalancing treats this node as a leaf.
   depth -> int: return 1
@@ -261,8 +414,11 @@ class Unvisited extends Node:
 
   static substitute_ root [block]:
     if root is string:
-      result := block.call root
+      result := block.call root root
       return result == null ? (wrap root) : result
+    if root is MarkedLine:
+      result := root.substitute block
+      return (identical result root) ? (wrap root) : result
     left := substitute_ root.left block
     right := substitute_ root.right block
     if left is Unvisited and right is Unvisited:
@@ -281,8 +437,11 @@ class BinaryNode extends Node:
   line-count /int := ?
   depth /int := ?
   has-unvisited_ /bool := ?
+  // A bitmap of the marks on the lines below this node.
+  marks /int := ?
 
   constructor .left .right:
+    marks = (Node.marks left) | (Node.marks right)
     has-unvisited_ = (Node.has-unvisited left) or (Node.has-unvisited right)
     line-count = (left is string ? 1 : left.line-count)
         + (right is string ? 1 : right.line-count)
