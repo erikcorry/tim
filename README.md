@@ -11,10 +11,15 @@ The line editor, `ted`, follows GNU ed.  It deliberately differs in these ways:
 - `s/re/text` without the final delimiter doesn't print the line.
 - `s/a*/text/g` works even if there are empty matches, like in sed.  In ed it is
   an error.
+- When an `s` without a regular expression repeats the last substitution, the
+  flags `g` and `p` turn on replacing all matches and printing, and `n` also
+  works.  In ed, `g` and `p` toggle, so `g/re/sg` would treat every other line
+  differently.  In a command list, such an `s` doesn't print the line.
 - `0a` or `0i` without any text moves to line 1, since there is no line 0 to
   move to.  For the same reason, `0;` only affects where a search starts.
 - If there is an error in a `g` or `v` command itself, the rest of its command
-  list is skipped.  In ed, the remaining lines are run as commands.
+  list is skipped.  In ed, the remaining lines are run as commands.  The same
+  goes for an `s` command with newlines in the replacement.
 - `u` can be repeated to undo more changes, and `U` redoes them.  In ed, the
   second `u` undoes the first one.  They can't be used in a command list.
 - After an undo, the document only counts as saved if it is the version that was
@@ -28,8 +33,6 @@ These parts of ed are not implemented:
 - The address `'a`, spaces in addresses, more than one
   offset (`1+1+1`), and more than two addresses (`1,2,3p`).
 - The print suffix `l`, as in `dl`.
-- For `s`: the flag `I` (use `i`), repeating the last
-  substitution, and newlines in the replacement.
-- For `g` and `v`: the flag `I`, leaving out the final delimiter, and `q` in the
+- For `g` and `v`: leaving out the final delimiter, and `q` in the
   command list.
 - Letters and the characters ``[ ] ^ _ ` { | } ~`` as delimiters.

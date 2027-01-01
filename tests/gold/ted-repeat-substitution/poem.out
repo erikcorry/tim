@@ -1,0 +1,36 @@
+133
+? No previous substitution
+? No previous substitution
+3	When xll xt once I sxw x crowd,
+I wxndered lonely xs x cloud,
+? No substitution
+? Invalid flags: 'x'
+? Invalid flags: 'g'
+? Invalid flags: '2'
+? Invalid flags: 'I'
+? Invalid flags: '0'
+? Invalid regexp delimiter
+? No closing delimiter
+I wxndered l0nely xs x cloud,
+I wxndered l0nely xs x cl0ud,
+Thxt fl0xts on high o'er vxles xnd hills,
+Thxt fl0xts 0n high 0'er vxles xnd hills,
+When xll xt 0nce I sxw x crowd,
+When xll xt 0nce I sxw x cr0wd,
+A h0st, of golden daffodils;
+A h0st, 0f g0lden daff0dils;
+1	I wxndered l0nely xs x cl0ud,
+2	Thxt fl0xts 0n high 0'er vxles xnd hills,
+3	When xll xt 0nce I sxw x cr0wd,
+4	A h0st, 0f g0lden daff0dils;
+A h0st, 0f g0lden daff0dils;
+4
+? Invalid flags: 'I'
+? Invalid address
+? No closing delimiter
+1	I wxndered l0nely xs x cl0ud,
+2	Thxt fl0xts 0n high 0'er vxles xnd hills,
+3	When xll xt 0nce I sxw x cr0wd,
+4	A h0st, 0f g0lden daff0dils;
+? Cannot ignore case without a regular expression
+?

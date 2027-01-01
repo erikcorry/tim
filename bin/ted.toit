@@ -249,6 +249,9 @@ class Document:
           more-lines[more-lines.size - 1] = more-lines.last[..more-lines.last.size - 1]
         if not line: break
         more-lines.add line
+    if command.starts-with "s":
+      // Also before reporting any errors.
+      command = read-replacement_ command input --in-list=(global != null)
 
     if command.size > 1 and "acdijnpuUxy=".contains command[..1]:
       suffix := parse-print-suffix_ command[1..]
@@ -413,18 +416,20 @@ class Document:
       next = result
       result.current-line = from
       return result
-    if command.starts-with "s" and command.size > 2:
+    if command.starts-with "s":
       substitution := global
           ? global.substitution command[1..] on-error
           : parse-substitute command[1..] --editor=editor on-error
+      editor.use-substitution substitution --is-repeat=(is-repeat_ command[1..])
       editor.print-suffix = substitution.print-suffix
       last-matched-line/int? := null
-      line-no := from - 1
+      // The line number in the new document.
+      line-no := from
       lines := Node.substitute old-lines: | line/string |
-        line-no++
         substituted := substitution.apply line
+        line-no += Node.line-count (substituted or line)
         if substituted:
-          last-matched-line = line-no
+          last-matched-line = line-no - 1
           editor.cut line
         substituted  // Null if the line is unchanged.
       if not last-matched-line:
@@ -434,6 +439,8 @@ class Document:
         unreachable
       result := Document (Node.replace root from to lines) this
       next = result
+      // Lines that were split can make the tree deeper.
+      if substitution.is-multi-line: result.root = Node.rebalance result.root 20
       result.current-line = last-matched-line
       return result
     if is-global:
@@ -479,10 +486,12 @@ class Document:
       on-error.call "Invalid regexp delimiter"
       unreachable
     end := get-regexp-end command 2 --divider=divider on-error
-    re := editor.compile command[2..end] --case-sensitive on-error
+    line-command := command[end + 1..]
+    case-sensitive := not line-command.starts-with "I"
+    if not case-sensitive: line-command = line-command[1..]
+    re := editor.compile command[2..end] --case-sensitive=case-sensitive on-error
     matches := : | line/string | (re.has-matching line) != invert
 
-    line-command := command[end + 1..]
     commands := [line-command] + more-lines
     // The current line is the matching line, so these addresses do nothing.
     if line-command.starts-with ".,.":
@@ -499,6 +508,10 @@ class Document:
         more-lines = more-lines[1..]
         if line == ".": break
         replacement = Node.append replacement line
+    else if line-command.starts-with "s":
+      reader := ListReader_ more-lines
+      line-command = read-replacement_ line-command reader --in-list
+      more-lines = reader.rest
     if not more-lines.is-empty:
       return run-general-global_ commands editor matches --from=from --to=to --file-name=file-name
 
@@ -512,7 +525,8 @@ class Document:
       return this  // No change to document.
 
     substitution/Substitution? := null
-    if line-command.starts-with "s" and line-command.size > 2:
+    // If there is nothing to repeat it is only an error if there is a match.
+    if line-command.starts-with "s" and (editor.last-substitution or not is-repeat_ line-command[1..]):
       substitution = parse-substitute line-command[1..] --editor=editor on-error
       // The substitution has only been used if there is a matching line.
       editor.last-regexp = re
@@ -530,7 +544,10 @@ class Document:
           new-line = substitution.apply line
           suffix := substitution.print-suffix
           // The line is printed even if it is unchanged, like in ed.
-          if suffix != "": print-line_ line-no (new-line or line) --numbered=(suffix == "n")
+          if suffix != "":
+            last := (Node.line-count (new-line or line)) - 1
+            last-line := new-line is Node ? (new-line.line last) : (new-line or line)
+            print-line_ (line-no + last) last-line --numbered=(suffix == "n")
         else:
           new-line = replacement
         if new-line: changed = true
@@ -540,7 +557,8 @@ class Document:
       line-no += Node.line-count (new-line or line)
       new-line
 
-    if substitution and new-current-line: editor.last-regexp = substitution.re
+    if substitution and new-current-line:
+      editor.use-substitution substitution --is-repeat=(is-repeat_ line-command[1..])
 
     if not changed:
       if new-current-line: current-line = new-current-line
@@ -549,7 +567,8 @@ class Document:
     result := Document (Node.replace root from to lines) this
     next = result
     // The replacement text can make the tree deeper.
-    if line-command == "c": result.root = Node.rebalance result.root 20
+    if line-command == "c" or (substitution and substitution.is-multi-line):
+      result.root = Node.rebalance result.root 20
     result.current-line = min new-current-line (result.line-count - 1)
     return result
 
@@ -619,6 +638,9 @@ class ListReader_:
 
   constructor .lines_:
 
+  // The lines that have not been read.
+  rest -> List: return lines_[position_..]
+
   read-line -> string?:
     if position_ == lines_.size: return null
     return lines_[position_++]
@@ -630,6 +652,8 @@ class EditorState_:
 
   // The regular expression that was used last.  An empty one means this one.
   last-regexp/regexp.RegExp? := null
+  // The substitution that an 's' without a regular expression repeats.
+  last-substitution/Substitution? := null
   // The lines that were last yanked, changed or deleted: A string or a Node.
   // Since these are immutable, they are shared with the document.
   cut-buffer_ := null
@@ -651,8 +675,17 @@ class EditorState_:
   cut lines -> none:
     cut-buffer_ = Node.remove-unvisited lines
 
+  // Remembers the substitution, which has been run on at least one line.
+  use-substitution substitution/Substitution --is-repeat/bool -> none:
+    last-substitution = substitution
+    // Repeating a substitution is not a use of its regular expression.
+    if not is-repeat: last-regexp = substitution.re
+
   compile re/string --case-sensitive/bool [on-error] -> regexp.RegExp:
     if re == "":
+      if not case-sensitive:
+        on-error.call "Cannot ignore case without a regular expression"
+        unreachable
       if not last-regexp:
         on-error.call "No previous regular expression"
         unreachable
@@ -673,14 +706,10 @@ class GlobalState_:
   constructor .editor:
 
   substitution command/string [on-error] -> Substitution:
-    result/Substitution := ?
-    if command.size > 1 and command[0] == command[1]:
-      // Depends on the last regexp, so it can't be reused.
-      result = parse-substitute command --editor=editor on-error
-    else:
-      result = substitutions_.get command --init=: parse-substitute command --editor=editor on-error
-    editor.last-regexp = result.re
-    return result
+    if is-repeat_ command or (command.size > 1 and command[0] == command[1]):
+      // Depends on the last substitution or regexp, so it can't be reused.
+      return parse-substitute command --editor=editor on-error
+    return substitutions_.get command --init=: parse-substitute command --editor=editor on-error
 
 // Whether the line ends with a backslash that is not itself escaped.
 ends-with-continuation_ line/string -> bool:
@@ -697,14 +726,40 @@ parse-print-suffix_ suffix/string -> string?:
   if suffix == "n" or suffix == "pn" or suffix == "np": return "n"
   return null
 
+// Whether the part of an 's' command after the 's' has no regular expression,
+// so that the command repeats the last substitution.
+is-repeat_ s/string -> bool:
+  return s == "" or 'a' <= s[0] <= 'z' or 'A' <= s[0] <= 'Z' or '0' <= s[0] <= '9'
+
+// The replacement in an 's' command can contain newlines.  Reads the rest of the
+// lines if necessary, and returns the whole command.
+// Outside a command list there is a backslash before each newline.  In a command
+// list that backslash has already been removed, since it continues the list.
+read-replacement_ command/string input --in-list/bool -> string:
+  if is-repeat_ command[1..]: return command
+  divider := command[1]
+  end := find-regexp-end_ command 2 --divider=divider
+  if end == command.size: return command
+  if (find-replacement-end_ command (end + 1) --divider=divider) != command.size: return command
+  lines := [command]
+  while in-list or ends-with-continuation_ lines.last:
+    line := input.read-line
+    if not line: break
+    lines.add line
+    if (find-replacement-end_ line 0 --divider=divider) != line.size: break
+  return lines.join "\n"
+
 // Reads the text for a command, up to a line with a single dot.
 // Returns a string or a Node.
 read-text_ input:
   text := NullNode.instance
   while line := input.read-line:
     if line == ".": break
-    text = Node.rebalance (Node.append text line) 20
+    text = append-line_ text line
   return text
+
+append-line_ text line/string:
+  return Node.rebalance (Node.append text line) 20
 
 DEFAULT-ADDRESS_ ::= {
   'a': ".",
@@ -934,6 +989,14 @@ find-regexp-end_ s/string i/int --divider/int -> int:
       i++
   return s.size
 
+// Returns the position of the delimiter that ends the replacement that starts at
+// position $i, or the size of the string if there is none.
+find-replacement-end_ s/string i/int --divider/int -> int:
+  while i < s.size:
+    if s[i] == divider: return i
+    i += s[i] == '\\' ? 2 : 1
+  return s.size
+
 // Returns the position after the bracket expression that starts at position $i.
 // Delimiters and backslashes are ordinary characters in there.
 find-bracket-end_ s/string i/int -> int:
@@ -958,65 +1021,58 @@ compile-regexp_ re/string --case-sensitive/bool [on-error] -> regexp.RegExp:
 
 class Substitution:
   re/regexp.RegExp
-  replacer/Lambda
+  replacement/string
+  replacer_/Lambda
   // Whether to replace all matches, or just the one given by $match-number.
   global/bool
   match-number/int
   print-suffix/string
 
-  constructor .re .replacer --.global --.match-number --.print-suffix:
+  constructor .re .replacement --.global --.match-number --.print-suffix:
+    // The string can only be parsed when the number of captures is known.
+    replacer_ = parse-replace-string_ replacement re.number-of-captures
 
-  // Returns the new line, or null if there was no match.
-  apply line/string -> string?:
+  // Whether lines are split.
+  is-multi-line -> bool: return replacement.contains "\n"
+
+  // Returns the new line, or a Node if it was split into several lines.
+  // Returns null if there was no match.
+  apply line/string:
+    result := apply_ line
+    if not result or not is-multi-line: return result
+    lines := NullNode.instance
+    result.split "\n": lines = append-line_ lines it
+    return lines
+
+  apply_ line/string -> string?:
     if not global:
       match/regexp.Match? := nth-match_ re line match-number
       if not match: return null
-      return line[..match.index] + (replacer.call match) + line[match.end-index..]
+      return line[..match.index] + (replacer_.call match) + line[match.end-index..]
     matched := false
     result := re.replace line --all: | match/regexp.Match |
       matched = true
-      replacer.call match
+      replacer_.call match
     return matched ? result : null
 
 // Parses the part of a substitute command that comes after the 's'.
 parse-substitute s/string --editor/EditorState_ [on-error] -> Substitution:
+  if is-repeat_ s: return parse-repeat_ s --editor=editor on-error
   divider := s[0]
-  if divider >= 'A':
+  if divider >= 'A' or divider == ' ':
     on-error.call "Invalid regexp delimiter"
     unreachable
   i := get-regexp-end s 1 --divider=divider on-error
+  end := find-replacement-end_ s (i + 1) --divider=divider
+  if end == s.size and ends-with-continuation_ s:
+    on-error.call "Ends with backslash"
+    unreachable
+  replacement := s[i + 1..end]
+  flags := end == s.size ? "" : s[end + 1..]
+  case-sensitive := not (parse-flag_ "i" flags: flags = it)
+  if case-sensitive: case-sensitive = not (parse-flag_ "I" flags: flags = it)
 
-  re := s[1..i]
-
-  repl /string := ?
-  flags /string := ?
-  case-sensitive /bool := ?
-
-  if i + 1 == s.size:
-    repl = ""
-    flags = ""
-    case-sensitive = true
-  else:
-    // Quick parse of the replacement string to find its extent.
-    start := i + 1
-    post-backslash := false
-    for i = start; i < s.size; i++:
-      if post-backslash:
-        post-backslash = false
-      else if s[i] == '\\':
-        post-backslash = true
-      else if s[i] == divider:
-        break
-    if post-backslash:
-      on-error.call "Ends with backslash"
-      unreachable
-    repl = s[start..i]
-    flags = (i == s.size) ? "" : s[i + 1 ..]
-    case-sensitive = not (parse-flag_ "i" flags: flags = it)
-
-  parsed := editor.compile re --case-sensitive=case-sensitive on-error
-  // The replacement string can be parsed now that the number of captures is known.
-  replacer := parse-replace-string_ repl parsed.number-of-captures
+  parsed := editor.compile s[1..i] --case-sensitive=case-sensitive on-error
 
   global := parse-flag_ "g" flags: flags = it
   match-number := 1
@@ -1025,7 +1081,34 @@ parse-substitute s/string --editor/EditorState_ [on-error] -> Substitution:
   if not print-suffix:
     on-error.call "Invalid flags: '$flags'"
     unreachable
-  return Substitution parsed replacer --global=global --match-number=match-number --print-suffix=print-suffix
+  return Substitution parsed replacement --global=global --match-number=match-number --print-suffix=print-suffix
+
+// Parses the flags of an 's' command that repeats the last substitution.  They
+// are added to the ones it had.
+parse-repeat_ flags/string --editor/EditorState_ [on-error] -> Substitution:
+  last := editor.last-substitution
+  if not last:
+    on-error.call "No previous substitution"
+    unreachable
+  if flags == "": return last
+  re := (parse-flag_ "r" flags: flags = it) ? editor.last-regexp : last.re
+  global := last.global
+  match-number := last.match-number
+  if (parse-flag_ "g" flags: flags = it):
+    global = true
+  else:
+    without-number := flags
+    number := parse-number-flag_ flags: without-number = it
+    if without-number != flags:
+      flags = without-number
+      global = false
+      match-number = number
+  print-suffix := parse-print-suffix_ flags
+  if not print-suffix:
+    on-error.call "Invalid flags: '$flags'"
+    unreachable
+  if print-suffix == "": print-suffix = last.print-suffix
+  return Substitution re last.replacement --global=global --match-number=match-number --print-suffix=print-suffix
 
 // Returns a lambda that takes a match, and returns the replacement for it.
 // In the string, '&' is the matched text, '\\1' is the first group, and a
