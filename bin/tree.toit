@@ -54,13 +54,83 @@ abstract class Node:
     return root.range from to
 
   /**
+  Replaces the lines from $from to $to with $lines, which is a string or a Node.
+  Zero-based $from, $to.  $to is non-inclusive.
+
+  The new lines are put in the place of the old ones, deep in the tree.  Thus,
+    unlike when a tree is built from the part before, the new lines, and the
+    part after, the tree doesn't get deeper with each replacement.
+  */
+  static replace root from/int to/int lines:
+    count := line-count root
+    if not 0 <= from <= to <= count: throw "Invalid range $from-$to"
+    if from == 0 and to == count: return lines
+    if root is string:
+      // Nothing is replaced, so this is an insertion.
+      return from == 0 ? (append lines root) : (append root lines)
+    if root is Unvisited:
+      child := root.child
+      if child is string:
+        return from == 0 ? (append lines root) : (append root lines)
+      return replace_ (Unvisited.wrap child.left) (Unvisited.wrap child.right) from to lines
+    return replace_ root.left root.right from to lines
+
+  static replace_ left right from/int to/int lines:
+    left-count := line-count left
+    if to <= left-count:
+      return append (replace left from to lines) right
+    if from >= left-count:
+      return append left (replace right (from - left-count) (to - left-count) lines)
+    return append
+        replace left from left-count lines
+        range right (to - left-count) (line-count right)
+
+  /**
   Replaces each line with the result of calling the $block on it.
   The block can return a string, or a Node with any number of lines, including
-    NullNode, which removes the line.
+    NullNode, which removes the line.  If it returns null the line is unchanged.
   */
   static substitute root [block]:
-    if root is string: return block.call root
+    if root is string:
+      result := block.call root
+      return result == null ? root : result
     return root.substitute block
+
+  /**
+  Finds the first unvisited line that the $matches block accepts.
+  Calls $found with the zero-based line number, if there is such a line.
+  Returns a tree where that line, and the ones before it, are not in an
+    $Unvisited node any more.  The shape of the tree doesn't change.
+  The first line of the $root has the number $at.
+  */
+  static visit root at/int [matches] [found]:
+    if root is Unvisited:
+      index := 0
+      root.do: | line/string |
+        if matches.call line:
+          found.call at + index
+          return Unvisited.wrap-after root.child (index + 1)
+        index++
+      return root.child
+    if not has-unvisited root: return root
+    done := false
+    left := visit root.left at matches: | line-number |
+      done = true
+      found.call line-number
+    right := done
+        ? root.right
+        : visit root.right (at + (line-count root.left)) matches found
+    return BinaryNode left right
+
+  /// Whether there is an $Unvisited node in the tree.
+  static has-unvisited root -> bool:
+    return root is Unvisited or (root is BinaryNode and root.has-unvisited_)
+
+  /// Returns the tree without the $Unvisited nodes.
+  static remove-unvisited root:
+    if root is Unvisited: return root.child
+    if not has-unvisited root: return root
+    return BinaryNode (remove-unvisited root.left) (remove-unvisited root.right)
 
   static append root lines:
     if root is NullNode: return lines
@@ -75,6 +145,22 @@ abstract class Node:
   static rebalance root limit/int:
     if root is string: return root
     return root.rebalance limit
+
+  /**
+  Rebalances repeatedly while the tree is much deeper than it needs to be.
+  Does nothing if the depth is reasonable, so that this can be called often.
+  */
+  static limit-depth root:
+    if root is not BinaryNode: return root
+    minimum := 64 - root.line-count.count-leading-zeros
+    limit := max 20 (minimum * 2)
+    MAX-REBALANCES_.repeat:
+      if root is not BinaryNode or root.depth <= limit: return root
+      root = root.rebalance limit
+    return root
+
+  // Rebalancing is not guaranteed to reach the wanted depth.
+  static MAX-REBALANCES_ ::= 100
 
   static line-count node -> int:
     if node is string: return 1
@@ -110,13 +196,84 @@ class NullNode extends Node:
   rebalance_ limit/int --force-single-answer/bool -> List:
     return [NullNode.instance, this, NullNode.instance]
 
+/**
+A part of the tree with lines that a 'g' command has not reached yet.
+
+Splitting it with $range gives smaller unvisited parts, but the lines in it
+  can only be replaced with ordinary lines.  Thus, lines that are changed or
+  deleted before they are reached are not visited.
+An $Unvisited node never contains other $Unvisited nodes.
+*/
+class Unvisited extends Node:
+  // A string or a Node, but never a NullNode.
+  child := ?
+
+  constructor.private_ .child:
+
+  static wrap root:
+    if root is NullNode: return root
+    return Unvisited.private_ root
+
+  /// Wraps the lines after the first $count lines.
+  static wrap-after root count/int:
+    if count == 0: return wrap root
+    if count == (Node.line-count root): return root
+    left-count := Node.line-count root.left
+    return BinaryNode
+        wrap-after root.left (min count left-count)
+        wrap-after root.right (max 0 (count - left-count))
+
+  line-count -> int: return Node.line-count child
+
+  // Rebalancing treats this node as a leaf.
+  depth -> int: return 1
+
+  rebalance limit/int -> Node: return this
+
+  do [block] -> none:
+    if child is string:
+      block.call child
+    else:
+      child.do block
+
+  line n/int -> string:
+    if child is not string: return child.line n
+    if n != 0: throw "Invalid line"
+    return child
+
+  range from/int to/int -> Node:
+    if from == 0 and to == line-count: return this
+    return wrap (Node.range child from to)
+
+  // Only the lines that the block doesn't change are still unvisited.
+  substitute [block]:
+    return substitute_ child block
+
+  static substitute_ root [block]:
+    if root is string:
+      result := block.call root
+      return result == null ? (wrap root) : result
+    left := substitute_ root.left block
+    right := substitute_ root.right block
+    if left is Unvisited and right is Unvisited:
+      if (identical left.child root.left) and (identical right.child root.right): return wrap root
+    return Node.append left right
+
+  dump_ -> string:
+    return dump_ "" "" "" "" ""
+
+  dump_ p1/string p2/string parent-connector/string p4/string p5/string -> string:
+    return "$parent-connector($line-count unvisited)\n"
+
 class BinaryNode extends Node:
   left := ?
   right := ?
   line-count /int := ?
   depth /int := ?
+  has-unvisited_ /bool := ?
 
   constructor .left .right:
+    has-unvisited_ = (Node.has-unvisited left) or (Node.has-unvisited right)
     line-count = (left is string ? 1 : left.line-count)
         + (right is string ? 1 : right.line-count)
     depth = 1 + (max (left is string ? 1 : left.depth)

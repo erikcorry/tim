@@ -15,8 +15,8 @@ That floats on high o'er vales and hills,
 When all at once I saw a crowd,
 A host, of golden daffodils;
 ? Empty regular expression
-? Unsupported command after 'g': 'm0'
-? Unsupported command after 'g': '+1d'
+? Unknown command: 'm0'
+? Cannot use 'g' in a command list
 ? No closing delimiter
 ? Invalid regular expression: Error while parsing regexp: At position_ 1 expected 5, found 0
 \(
@@ -34,8 +34,9 @@ When all at once I saw a <crowd>
 A host, of golden daffodils;
 4	A host, of golden daffodils;
 ? Invalid address
-? Only one command is supported after 'g'
-? Only one command is supported after 'g'
+? Empty regular expression
+? No closing delimiter
+? Cannot use 'g' in a command list
 1	I wAndered lonely as a cloud,
 2	ThAt floats on high o'er vales and hills,
 3	When all at once I saw a <crowd>

@@ -47,12 +47,15 @@ main args/List -> int:
     if quit: line = "w$line[2..]"
 
     document = document.run-command input line --file-name=file-name --on-error=: | message |
-      print "? $message"
+      report-error_ message
       continue
     if quit: return 0
 
   if document.modified: print "?"  // Emulate exiting question mark of ed.
   return 0
+
+report-error_ message -> none:
+  print "? $message"
 
 // Loads the file into the empty document, and returns the number of bytes.
 load_ file-name/string document/Document -> int:
@@ -169,7 +172,12 @@ class Document:
       return
     node.do block
 
-  run-command input command/string --file-name/string [--on-error] -> Document:
+  /**
+  Runs the $command, and returns the resulting document.
+  Text for the command is read from the $input.
+  The $global is given if the command is run by a 'g' or 'v' command.
+  */
+  run-command input command/string --file-name/string --global/GlobalState_?=null [--on-error] -> Document:
     state := State current-line line-count this
     parser := CommandParser command state
     c/Command := parser.parse on-error
@@ -179,6 +187,9 @@ class Document:
 
     is-global := command.size > 1 and (command[0] == 'g' or command[0] == 'v')
     more-lines := []
+    if is-global and global:
+      on-error.call "Cannot use '$command[..1]' in a command list"
+      unreachable
     if is-global:
       // Read the whole command list before reporting any errors, so that the
       // rest of it is not run as separate commands.
@@ -198,7 +209,7 @@ class Document:
     // Internally 'from' is 0-based, and 'to' is non-inclusive.
     is-write := command == "w" or command.starts-with "w "
     valid := command == "a"
-        ? 0 <= to <= line-count
+        ? 0 <= to <= line-count and -1 <= from < line-count
         : 0 <= from < to <= line-count
     // An empty document can be written.
     if is-write and line-count == 0 and from == 0 and to == 0: valid = true
@@ -207,8 +218,6 @@ class Document:
       unreachable
 
     if command == "a": from = to
-    left := Node.range root 0 from
-    right := Node.range root to line-count
     old-lines := Node.range root from to
 
     if is-write:
@@ -248,48 +257,55 @@ class Document:
         print old-lines.dump_
       return this  // No change to document.
     if command == "d":
-      result := Document left right this
+      result := Document (Node.replace root from to NullNode.instance) this
       next = result
-      result.current-line = Node.line-count left
-      if right is NullNode: result.current-line--
+      result.current-line = from
+      if to == line-count: result.current-line--
       result.modified = true
       return result
     if command == "a" or command == "c":
-      left = Node.append left (read-text_ input)
-      result := Document left right this
+      text := read-text_ input
+      result := Document (Node.replace root from to text) this
       next = result
-      result.current-line = (Node.line-count left) - 1
+      result.current-line = from + (Node.line-count text) - 1
+      // If the lines were just deleted, go to the line after them.
+      if command == "c" and text is NullNode and to < line-count: result.current-line++
       if result.current-line < 0: result.current-line = 0
       result.modified = true
       return result
     if command == "j":
+      if to - from == 1: return this  // Nothing to join.
       to-join := []
       do old-lines: to-join.add it
       replacement := to-join.join ""
-      left = Node.append left replacement
-      result := Document left right this
+      result := Document (Node.replace root from to replacement) this
       next = result
-      result.current-line = (Node.line-count left) - 1
+      result.current-line = from
       result.modified = true
       return result
     if command.starts-with "s" and command.size > 2:
-      substitution := parse-substitute command[1..] on-error
+      substitution := global
+          ? global.substitution command[1..] on-error
+          : parse-substitute command[1..] on-error
       last-matched-line/int? := null
       line-no := from - 1
       lines := Node.substitute old-lines: | line/string |
         line-no++
         substituted := substitution.apply line
         if substituted: last-matched-line = line-no
-        substituted or line
-      result := Document (Node.append left lines) right this
-      if last-matched-line:
-        result.current-line = last-matched-line
-      else:
+        substituted  // Null if the line is unchanged.
+      if not last-matched-line:
+        // A 'g' command continues with the next command.
+        if global: return this
         on-error.call "No substitution"
+        unreachable
+      result := Document (Node.replace root from to lines) this
+      next = result
+      result.current-line = last-matched-line
       result.modified = true
       return result
     if is-global:
-      return run-global_ left old-lines right command more-lines --from=from on-error
+      return run-global_ old-lines command more-lines --from=from --to=to --file-name=file-name on-error
     if command == "":
       // Just moves to the numbered line and prints it.
       current-line = to - 1  // Internal lines are 0-based.
@@ -303,16 +319,16 @@ class Document:
     unreachable
 
   /**
-  Runs a 'g' or 'v' command on $old-lines, which are the lines between $left
-    and $right.  The first of them has the zero-based line number $from.
+  Runs a 'g' or 'v' command on $old-lines, which are the lines from $from to
+    $to (zero-based, $to is non-inclusive).
   The $more-lines are the rest of the command list, which was continued with
     backslashes.
 
-  Only supports commands that depend on nothing but the matching line.  They
-    can be run in a single pass over the tree, without looking up the lines by
-    number, and without creating intermediate documents.
+  Commands that depend on nothing but the matching line are run in a single
+    pass over the tree, without looking up the lines by number, and without
+    creating intermediate documents.  The rest are left to $run-general-global_.
   */
-  run-global_ left old-lines right command/string more-lines/List --from/int [on-error] -> Document:
+  run-global_ old-lines command/string more-lines/List --from/int --to/int --file-name/string [on-error] -> Document:
     invert := command[0] == 'v'
     divider := command[1]
     if divider >= 'A' or divider == ' ':
@@ -326,6 +342,7 @@ class Document:
     matches := : | line/string | (re.has-matching line) != invert
 
     line-command := command[end + 1..]
+    commands := [line-command] + more-lines
     // The current line is the matching line, so these addresses do nothing.
     if line-command.starts-with ".,.":
       line-command = line-command[3..]
@@ -342,8 +359,7 @@ class Document:
         if line == ".": break
         replacement = Node.append replacement line
     if not more-lines.is-empty:
-      on-error.call "Only one command is supported after '$command[..1]'"
-      unreachable
+      return run-general-global_ commands re matches --from=from --to=to --file-name=file-name
 
     if line-command == "p" or line-command == "n":
       line-no := from
@@ -358,39 +374,119 @@ class Document:
     if line-command.starts-with "s" and line-command.size > 2:
       substitution = parse-substitute line-command[1..] --default-regexp=re on-error
     else if line-command != "c" and line-command != "d":
-      on-error.call "Unsupported command after '$command[..1]': '$line-command'"
-      unreachable
+      return run-general-global_ commands re matches --from=from --to=to --file-name=file-name
 
     changed := false
     new-current-line/int? := null
     // The line number in the new document.
     line-no := from
     lines := Node.substitute old-lines: | line/string |
-      new-line/any := line  // A string or a Node.
+      new-line/any := null  // A string or a Node, or null if unchanged.
       if matches.call line:
         if substitution:
-          substituted := substitution.apply line
-          if substituted:
-            new-line = substituted
-            changed = true
+          new-line = substitution.apply line
         else:
           new-line = replacement
-          changed = true
+        if new-line: changed = true
         // The last of the new lines, or the line after a deleted line.
-        new-current-line = line-no + (max 0 (Node.line-count new-line) - 1)
-      line-no += Node.line-count new-line
+        new-current-line = line-no + (max 0 (Node.line-count (new-line or line)) - 1)
+      line-no += Node.line-count (new-line or line)
       new-line
 
     if not changed:
       if new-current-line: current-line = new-current-line
       return this
 
-    result := Document (Node.append left lines) right this
+    result := Document (Node.replace root from to lines) this
     next = result
     // The replacement text can make the tree deeper.
     if line-command == "c": result.root = Node.rebalance result.root 20
     result.current-line = min new-current-line (result.line-count - 1)
     result.modified = true
+    return result
+
+  /**
+  Runs a list of $commands on each line from $from to $to that the $matches
+    block accepts.
+
+  The commands can change any part of the document.  The lines that have not
+    been tested yet are in an $Unvisited node in the tree, so there is no list
+    of line numbers that would have to be updated.
+
+  If there is an error in a command it is reported, and the changes made up to
+    then are kept, like in ed.
+  */
+  run-general-global_ commands/List re/regexp.RegExp --from/int --to/int --file-name/string [matches] -> Document:
+    state := GlobalState_ re
+    unvisited := Unvisited.wrap (Node.range root from to)
+    first := Document (Node.replace root from to unvisited) this
+    first.current-line = current-line
+    document/Document := first
+    error := null
+    while not error:
+      found := false
+      document.root = Node.visit document.root 0 matches: | line-number |
+        found = true
+        document.current-line = line-number
+      if not found: break
+      document = document.run-list_ commands state --file-name=file-name: error = it
+      // Forget the intermediate documents, so that they can be freed, and the
+      // whole command is undone in one step.
+      if not identical document first: document.previous = this
+      document.root = Node.limit-depth document.root
+
+    if error: report-error_ error
+
+    if identical document first:
+      // No change to document, but it can have been written.
+      current-line = document.current-line
+      modified = document.modified
+      return this
+    document.root = Node.remove-unvisited document.root
+    next = document
+    return document
+
+  // Runs the commands.  On error, calls the block with the message, and returns
+  // the document as it was before the failing command.
+  run-list_ commands/List state/GlobalState_ --file-name/string [on-error] -> Document:
+    result := this
+    input := ListReader_ commands
+    while command := input.read-line:
+      // In a command list, an empty line prints the current line.
+      if command == "": command = "p"
+      result = result.run-command input command --file-name=file-name --global=state --on-error=: | message |
+        on-error.call message
+        return result
+    return result
+
+// Reads from a list of lines.
+class ListReader_:
+  lines_/List
+  position_ := 0
+
+  constructor .lines_:
+
+  read-line -> string?:
+    if position_ == lines_.size: return null
+    return lines_[position_++]
+
+// State that is shared by the commands that are run by a 'g' command.
+class GlobalState_:
+  // Used for substitutions with an empty regular expression.
+  last-regexp/regexp.RegExp := ?
+  // Avoids compiling the same regular expressions for each line.
+  substitutions_/Map ::= {:}
+
+  constructor .last-regexp:
+
+  substitution command/string [on-error] -> Substitution:
+    result/Substitution := ?
+    if command.size > 1 and command[0] == command[1]:
+      // Depends on the last regexp, so it can't be reused.
+      result = parse-substitute command --default-regexp=last-regexp on-error
+    else:
+      result = substitutions_.get command --init=: parse-substitute command on-error
+    last-regexp = result.re
     return result
 
 // Whether the line ends with a backslash that is not itself escaped.
@@ -406,7 +502,7 @@ read-text_ input:
   text := NullNode.instance
   while line := input.read-line:
     if line == ".": break
-    text = Node.append text line
+    text = Node.rebalance (Node.append text line) 20
   return text
 
 DEFAULT-ADDRESS_ ::= {

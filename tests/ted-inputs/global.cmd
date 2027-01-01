@@ -10,8 +10,8 @@ v/crowd/p
 g/a/.,.p
 g/ALL/p
 g//d
-g/a/m0
-g/a/.+1d
+g/crowd/m0
+v/crowd/g/a/p
 g/a
 g/\(/p
 g
@@ -25,11 +25,11 @@ g/all/s/\([a-z]*\),*$/<\1>/
 .n
 2,99g/a/c\
 1,$d
-g/a/p\
+g//p\
 1,$d
-g/a/c\
-one\
-.\
+g/a\
+1,$d
+v/crowd/g/a/p\
 1,$d
 g/(/c\
 1,$d\
