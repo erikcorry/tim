@@ -98,6 +98,52 @@ check-new "read and write" "r $DIR/empty\nr $DIR/other\nr $DIR/empty\n.n\nwq\n" 
 check-new "new file without write" 'q\n1p\n' ''
 [ ! -e "$DIR/new" ] || { echo "FAILED: created without w"; exitvalue=1; }
 
+# Editing another file.
+printf 'x\ny\n' > "$DIR/other"
+OTHER="$DIR/other"
+check "edit another" 'a\nb\n' "f\n1y\ne $OTHER\nx\nf\nw\nq\n1p\n" 'a\nb\n' \
+    "4\n$DIR/file\n4\n$OTHER\n6\n"
+printf 'x\ny\na\n' | cmp - "$OTHER" || { echo "FAILED: edit another"; exitvalue=1; }
+
+# After undoing an 'e', 'w' must write to the original file.
+printf 'x\n' > "$OTHER"
+check "undo edit" 'a\nb\n' "e $OTHER\nu\n1d\nw\nq\n1p\n" 'b\n' "4\n2\n$DIR/file\n2\n"
+check "redo edit" 'a\nb\n' "1d\nE $OTHER\nu\nU\n1s/x/z/\nw\nq\n1p\n" 'a\nb\n' \
+    "4\n2\n$DIR/file\n$OTHER\n2\n"
+printf 'z\n' | cmp - "$OTHER" || { echo "FAILED: redo edit"; exitvalue=1; }
+
+# Undoing an 'E' gives the unsaved changes back, and they are still unsaved.
+check "edit with changes" 'a\nb\n' "1d\ne $OTHER\n1p\ne $OTHER\ne $OTHER\nu\nq\nu\nq\n" 'a\nb\n' \
+    "4\n? Warning: buffer modified\nb\n? Warning: buffer modified\n2\n$DIR/file\n? Warning: buffer modified\n"
+check "revert" 'a\nb\n' '1d\nE\n,p\nq\n1p\n' 'a\nb\n' '4\n4\na\nb\n'
+
+# An unreadable file leaves everything as it was.
+printf '1d\nE %s\nf\n,p\nQ\n' "$DIR" | $TOIT_RUN bin/ted.toit "$DIR/new" 2>&1 |
+  grep -q "^? Cannot read" || { echo "FAILED: editing a directory"; exitvalue=1; }
+
+rm -f "$DIR/missing"
+check "edit new file" 'a\nb\n' "e $DIR/missing\nq\n1p\n" 'a\nb\n' \
+    "4\n? $DIR/missing: No such file\n"
+[ ! -e "$DIR/missing" ] || { echo "FAILED: created without w"; exitvalue=1; }
+check "write new file" 'a\nb\n' "e $DIR/missing\na\nq\n.\nw\nq\n1p\n" 'a\nb\n' \
+    "4\n? $DIR/missing: No such file\n2\n"
+printf 'q\n' | cmp - "$DIR/missing" || { echo "FAILED: write new file"; exitvalue=1; }
+
+# Changing the file name leaves the original alone.
+check "rename" 'a\nb\n' "1d\nf $DIR/renamed\nu\nU\nw\nq\n1p\n" 'a\nb\n' "4\n$DIR/renamed\n2\n"
+printf 'b\n' | cmp - "$DIR/renamed" || { echo "FAILED: rename"; exitvalue=1; }
+
+# Appending to a file, which may not exist.
+rm -f "$DIR/log"
+check "append" 'a\nb\n' "W $DIR/log\n1W $DIR/log\ng/b/.W $DIR/log\n1W\nq\n" 'a\nb\na\n' \
+    '4\n4\n2\n2\n2\n'
+printf 'a\nb\na\nb\n' | cmp - "$DIR/log" || { echo "FAILED: append"; exitvalue=1; }
+
+# The command list of a 'g' doesn't make an unchanged document count as changed.
+check "edit in list" 'a\nb\n' "g/./e $OTHER\\\\\np\nq\n1p\n" 'a\nb\n' '4\n2\nz\n'
+check "write in list" 'a\nb\n' 'g/a/w\\\nd\nq\nu\nq\n1p\n' 'a\nb\n' \
+    '4\n4\n? Warning: buffer modified\n'
+
 # Something that exists, but can't be read, is not a new file.
 printf 'a\nx\n.\nw\n' | $TOIT_RUN bin/ted.toit "$DIR" > "$DIR/out" 2> "$DIR/err"
 status=$?

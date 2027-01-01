@@ -24,12 +24,20 @@ The line editor, `ted`, follows GNU ed.  It deliberately differs in these ways:
   second `u` undoes the first one.  They can't be used in a command list.
 - After an undo, the document only counts as saved if it is the version that was
   written.  In ed, `q` doesn't warn if you write, undo and quit.
+- `u` also undoes an `e` or `E`, and then goes back to the previous file name.  In
+  ed, they can't be undone.
+- `e` keeps the cut buffer, so lines can be copied from one file to another with
+  `y`, `e` and `x`.
+- After a warning about unsaved changes, `q` or `e` only works if it is the next
+  command.  In ed, there can be other commands that don't change anything first.
+- If `e` can't read a file that exists, you keep the document you had.  In ed, you
+  get an empty document with the name of that file.
 - Errors are always followed by a message, as if the `H` command had been used.
 
 These parts of ed are not implemented:
 
-- The commands `e`, `E`, `f`, `G`, `h`, `H`, `k`, `l`, `P`, `V`, `W`, `z`, `!`
-  and `#`.
+- The commands `G`, `h`, `H`, `k`, `l`, `P`, `V`, `z`, `!` and `#`, and using
+  `!` and a command instead of a file name.
 - The address `'a`, spaces in addresses, more than one
   offset (`1+1+1`), and more than two addresses (`1,2,3p`).
 - The print suffix `l`, as in `dl`.

@@ -12,10 +12,10 @@ main args/List -> int:
     throw "Usage: ted <input file>"
 
   file-name := args[0]
-  document := Document.empty
+  document := Document.empty file-name
 
   if file.stat file-name:
-    exception := catch: print (load_ file-name document)
+    exception := catch: document = Document.load file-name
     if exception:
       // Don't continue with an empty document, since writing that would
       // overwrite a file that the user hasn't seen.
@@ -25,37 +25,39 @@ main args/List -> int:
     // A new file, which is created when the document is written.
     pipe.print-to-stderr "$file-name: No such file"
 
-  document.current-line = document.line-count - 1
-
   input := pipe.stdin.in
 
-  // Whether the previous command was a 'q' that was refused, because there were
-  // unsaved changes.  Repeating it quits anyway.
-  quit-refused := false
+  // Whether the previous command was a 'q' or 'e' that was refused, because there
+  // were unsaved changes.  Repeating it does it anyway.
+  refused := false
 
-  editor := EditorState_ document
+  editor := EditorState_
 
   while line := input.read-line:
     if line == "Q": return 0
-    if line == "q":
-      if not (editor.is-modified document) or quit-refused: return 0
-      print "? Warning: buffer modified"
-      quit-refused = true
+    is-edit := line == "e" or line.starts-with "e "
+    if (line == "q" or is-edit) and document.is-modified and not refused:
+      report-error_ MODIFIED-WARNING_
+      refused = true
       continue
-    quit-refused = false
+    refused = false
+    if line == "q": return 0
+    if is-edit: line = "E$line[1..]"
 
     // Write and quit.
     quit := line == "wq" or line.starts-with "wq "
     if quit: line = "w$line[2..]"
 
-    document = document.run-command input line --file-name=file-name --editor=editor --on-error=: | message |
+    document = document.run-command input line --editor=editor --on-error=: | message |
       report-error_ message
       continue
     if quit: return 0
     document.print-suffix_ editor.print-suffix: report-error_ it
 
-  if editor.is-modified document: print "?"  // Emulate exiting question mark of ed.
+  if document.is-modified: print "?"  // Emulate exiting question mark of ed.
   return 0
+
+MODIFIED-WARNING_ ::= "Warning: buffer modified"
 
 report-error_ message -> none:
   print "? $message"
@@ -79,6 +81,13 @@ load_ file-name/string document/Document -> int:
     file-stream.close
   return bytes
 
+append-to-file_ file-name/string bytes/ByteArray -> none:
+  stream := file.Stream file-name (file.WRONLY | file.APPEND | file.CREAT) 0b110_110_110
+  try:
+    stream.out.write bytes
+  finally:
+    stream.close
+
 is-decimal_ str/string -> bool:
   if str.size == 0: return false
   str.do:
@@ -93,6 +102,15 @@ is-command-char_ char/int? -> bool:
   if char == '=': return true
   return false
 
+// The file that is being edited.  It is shared by all versions of the document,
+// until another file is loaded.
+class EditedFile_:
+  name/string := ?
+  // The version of the document that was last read or written.
+  saved/Document? := null
+
+  constructor .name:
+
 class Document:
   // Null: Empty document.
   // String: Single-line document.
@@ -106,14 +124,22 @@ class Document:
   // Each version remembers the last current line it had, so an undo goes back to
   // the line where the change was made from.
   current-line/int := 0
+  // Since this belongs to the version, undoing an 'e' also goes back to the
+  // previous file name.  Otherwise the text could be written to the wrong file.
+  edited-file/EditedFile_
 
   dump_ -> string:
     if root is string: return root
     return root.dump_
 
-  constructor .root .previous:
+  // Creates a new version of the previous document.
+  constructor .root previous/Document:
+    this.previous = previous
+    edited-file = previous.edited-file
 
-  constructor left right .previous:
+  constructor left right previous/Document:
+    this.previous = previous
+    edited-file = previous.edited-file
     if left is NullNode:
       root = right
     else if right is NullNode:
@@ -121,10 +147,20 @@ class Document:
     else:
       root = BinaryNode left right
 
-  static empty -> Document:
-    return empty_
+  constructor.empty file-name/string:
+    edited-file = EditedFile_ file-name
+    current-line = -1
+    edited-file.saved = this
 
-  static empty_ := Document NullNode.instance null
+  // Loads the file, and prints the number of bytes.
+  static load file-name/string -> Document:
+    document := Document.empty file-name
+    print (load_ file-name document)
+    document.current-line = document.line-count - 1
+    return document
+
+  is-modified -> bool:
+    return not identical this edited-file.saved
 
   append lines -> Document:
     if lines is not string and lines is not Node:
@@ -222,7 +258,7 @@ class Document:
   The $editor has the state that is kept between commands.
   The $global is given if the command is run by a 'g' or 'v' command.
   */
-  run-command input command/string --file-name/string --editor/EditorState_ --global/GlobalState_?=null [--on-error] -> Document:
+  run-command input command/string --editor/EditorState_ --global/GlobalState_?=null [--on-error] -> Document:
     editor.print-suffix = ""
     // An empty line goes to the next line.
     if command == "": command = "+"
@@ -274,7 +310,40 @@ class Document:
       if not version:
         on-error.call "Nothing to $(command == "u" ? "undo" : "redo")"
         unreachable
+      // Show that we are now editing another file.
+      if not identical version.edited-file edited-file: print version.edited-file.name
       return version
+
+    is-edit := command == "e" or command == "E" or command.starts-with "e " or command.starts-with "E "
+    if is-edit or command == "f" or command.starts-with "f ":
+      if from or to or parser.error:
+        on-error.call (parser.error or "Unexpected address")
+        unreachable
+      name := command[1..].trim
+      if name.starts-with "!":
+        on-error.call "Cannot use a command as a file"
+        unreachable
+      if not is-edit:
+        if name != "": edited-file.name = name
+        print edited-file.name
+        return this  // No change to document.
+      if command[0] == 'e' and is-modified:
+        on-error.call MODIFIED-WARNING_
+        unreachable
+      if name == "": name = edited-file.name
+      result/Document? := null
+      if file.stat name:
+        exception := catch: result = Document.load name
+        if exception:
+          on-error.call "Cannot read '$name': $exception"
+          unreachable
+      else:
+        // A new file, which is created when the document is written.
+        report-error_ "$name: No such file"
+        result = Document.empty name
+      result.previous = this
+      next = result
+      return result
 
     if parser.error:
       on-error.call parser.error
@@ -284,7 +353,8 @@ class Document:
       unreachable
     // Text can be appended after line 0, but other commands need real lines.
     // Internally 'from' is 0-based, and 'to' is non-inclusive.
-    is-write := command == "w" or command.starts-with "w "
+    is-append := command == "W" or command.starts-with "W "
+    is-write := is-append or command == "w" or command.starts-with "w "
     is-read := command == "r" or command.starts-with "r "
     is-insertion := command == "a" or command == "i" or command == "x" or is-read
     valid := is-insertion
@@ -314,7 +384,7 @@ class Document:
 
     if is-write:
       name := command[1..].trim
-      if name == "": name = file-name
+      if name == "": name = edited-file.name
       if name.starts-with "!":
         on-error.call "Writing to a command is not supported"
         unreachable
@@ -322,21 +392,25 @@ class Document:
       do old-lines: | line/string |
         buffer.write line
         buffer.write "\n"
-      exception := catch: file.write-contents buffer.bytes --path=name
+      exception := catch:
+        if is-append:
+          append-to-file_ name buffer.bytes
+        else:
+          file.write-contents buffer.bytes --path=name
       if exception:
         on-error.call "Cannot write '$name': $exception"
         unreachable
       print buffer.size
-      if from == 0 and to == line-count: editor.saved = this
+      if from == 0 and to == line-count: edited-file.saved = this
       return this  // No change to document.
 
     if is-read:
       name := command[1..].trim
-      if name == "": name = file-name
+      if name == "": name = edited-file.name
       if name.starts-with "!":
         on-error.call "Reading from a command is not supported"
         unreachable
-      loaded := Document NullNode.instance null
+      loaded := Document.empty name
       exception := catch: print (load_ name loaded)
       if exception:
         on-error.call "Cannot read '$name': $exception"
@@ -404,7 +478,6 @@ class Document:
       result.current-line = from + (Node.line-count text) - 1
       // If the lines were just deleted, go to the line after them.
       if command == "c" and text is NullNode and to < line-count: result.current-line++
-      if result.current-line < 0: result.current-line = 0
       return result
     if command == "j":
       if to - from == 1: return this  // Nothing to join.
@@ -444,7 +517,7 @@ class Document:
       result.current-line = last-matched-line
       return result
     if is-global:
-      return run-global_ old-lines command more-lines --from=from --to=to --file-name=file-name --editor=editor on-error
+      return run-global_ old-lines command more-lines --from=from --to=to --editor=editor on-error
     if command == "":
       // Just moves to the numbered line and prints it.
       current-line = to - 1  // Internal lines are 0-based.
@@ -479,7 +552,7 @@ class Document:
     pass over the tree, without looking up the lines by number, and without
     creating intermediate documents.  The rest are left to $run-general-global_.
   */
-  run-global_ old-lines command/string more-lines/List --from/int --to/int --file-name/string --editor/EditorState_ [on-error] -> Document:
+  run-global_ old-lines command/string more-lines/List --from/int --to/int --editor/EditorState_ [on-error] -> Document:
     invert := command[0] == 'v'
     divider := command[1]
     if divider >= 'A' or divider == ' ':
@@ -513,7 +586,7 @@ class Document:
       line-command = read-replacement_ line-command reader --in-list
       more-lines = reader.rest
     if not more-lines.is-empty:
-      return run-general-global_ commands editor matches --from=from --to=to --file-name=file-name
+      return run-general-global_ commands editor matches --from=from --to=to
 
     if line-command == "p" or line-command == "n":
       line-no := from
@@ -531,7 +604,7 @@ class Document:
       // The substitution has only been used if there is a matching line.
       editor.last-regexp = re
     else if line-command != "c" and line-command != "d":
-      return run-general-global_ commands editor matches --from=from --to=to --file-name=file-name
+      return run-general-global_ commands editor matches --from=from --to=to
 
     changed := false
     new-current-line/int? := null
@@ -583,11 +656,13 @@ class Document:
   If there is an error in a command it is reported, and the changes made up to
     then are kept, like in ed.
   */
-  run-general-global_ commands/List editor/EditorState_ --from/int --to/int --file-name/string [matches] -> Document:
+  run-general-global_ commands/List editor/EditorState_ --from/int --to/int [matches] -> Document:
     state := GlobalState_ editor
     unvisited := Unvisited.wrap (Node.range root from to)
     first := Document (Node.replace root from to unvisited) this
     first.current-line = current-line
+    // The first version has the same text as this one.
+    if not is-modified: edited-file.saved = first
     document/Document := first
     error := null
     while not error:
@@ -596,7 +671,7 @@ class Document:
         found = true
         document.current-line = line-number
       if not found: break
-      document = document.run-list_ commands state --file-name=file-name: error = it
+      document = document.run-list_ commands state: error = it
       // Forget the intermediate documents, so that they can be freed, and the
       // whole command is undone in one step.
       if not identical document first: document.previous = this
@@ -606,24 +681,24 @@ class Document:
     // The print suffixes of the commands in the list have been used.
     editor.print-suffix = ""
 
+    // It can also have been written by the command list.
+    if not first.is-modified: edited-file.saved = this
     if identical document first:
-      // No change to document, but it can have been written.
       current-line = document.current-line
-      if identical editor.saved document: editor.saved = this
-      return this
+      return this  // No change to document.
     document.root = Node.remove-unvisited document.root
     next = document
     return document
 
   // Runs the commands.  On error, calls the block with the message, and returns
   // the document as it was before the failing command.
-  run-list_ commands/List state/GlobalState_ --file-name/string [on-error] -> Document:
+  run-list_ commands/List state/GlobalState_ [on-error] -> Document:
     result := this
     input := ListReader_ commands
     while command := input.read-line:
       // In a command list, an empty line prints the current line.
       if command == "": command = "p"
-      result = result.run-command input command --file-name=file-name --editor=state.editor --global=state --on-error=: | message |
+      result = result.run-command input command --editor=state.editor --global=state --on-error=: | message |
         on-error.call message
         return result
       result.print-suffix_ state.editor.print-suffix: | message |
@@ -647,9 +722,6 @@ class ListReader_:
 
 // State that is kept between commands, but is not part of the document.
 class EditorState_:
-  // The version of the document that was last read or written.
-  saved/Document := ?
-
   // The regular expression that was used last.  An empty one means this one.
   last-regexp/regexp.RegExp? := null
   // The substitution that an 's' without a regular expression repeats.
@@ -663,11 +735,6 @@ class EditorState_:
 
   static MAX-CACHED_ ::= 100
   cache_/Map ::= {:}
-
-  constructor .saved:
-
-  is-modified document/Document -> bool:
-    return not identical document saved
 
   cut-buffer: return cut-buffer_
 
@@ -780,6 +847,7 @@ DEFAULT-ADDRESS_ ::= {
   'v': "1,\$",
   'V': "1,\$",
   'w': "1,\$",
+  'W': "1,\$",
   'x': ".",
   'y': ".,.",
   'z': ".+1",

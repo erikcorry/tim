@@ -1,0 +1,27 @@
+133
+? Unexpected address
+? Unexpected address
+? Unexpected address
+? Unknown command: 'ex'
+? Unknown command: 'fx'
+? Unknown command: 'Ex'
+? Unknown command: 'Wx'
+? Cannot use a command as a file
+? Cannot use a command as a file
+? Writing to a command is not supported
+? Warning: buffer modified
+1	That floats on high o'er vales and hills,
+2	When all at once I saw a crowd,
+3	A host, of golden daffodils;
+? Warning: buffer modified
+? tests/missing: No such file
+tests/missing
+0
+tests/poem.txt
+3	A host, of golden daffodils;
+tests/missing
+tests/poem.txt
+1	I wandered lonely as a cloud,
+2	That floats on high o'er vales and hills,
+3	When all at once I saw a crowd,
+4	A host, of golden daffodils;
