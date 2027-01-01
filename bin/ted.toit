@@ -66,21 +66,50 @@ report-error_ message -> none:
 // Loads the file into the empty document, and returns the number of bytes.
 load_ file-name/string document/Document -> int:
   bytes := 0
+  // While loading we modify the document in place.
+  add := : | lines size/int |
+    document.root = Node.append document.root lines
+    if document.root is BinaryNode:
+      document.root = document.root.rebalance 20
+    bytes += size + 1
   file-stream := file.Stream.for-read file-name
   try:
     stream := file-stream.in
-    while line := stream.read-line --keep-newline:
+    // Small files have a node for each line.
+    SINGLE-LINES_.repeat:
+      line := stream.read-line --keep-newline
+      if not line: return bytes
       // Only remove the newline, so that a carriage return before it survives
       // when the file is written.
       if line.ends-with "\n": line = line[..line.size - 1]
-      // While loading we modify the document in place.
-      document.root = Node.append document.root line
-      if document.root is BinaryNode:
-        document.root = document.root.rebalance 20
-      bytes += line.size + 1
+      add.call line line.size
+    // The rest of a big file is read in larger and larger pieces.
+    size := MIN-LINES-SIZE_
+    while lines := read-lines_ stream size:
+      add.call (LinesNode.create lines) lines.size
+      size = min (size * 2) MAX-LINES-SIZE_
   finally:
     file-stream.close
   return bytes
+
+SINGLE-LINES_ ::= 100
+MIN-LINES-SIZE_ ::= 1 << 10
+MAX-LINES-SIZE_ ::= 1 << 15
+
+// Reads some whole lines, of about the given size, or a single line if it is
+// longer than that.  The last newline is skipped.  Returns null at the end.
+read-lines_ stream/io.Reader size/int -> ByteArray?:
+  available := (stream.try-ensure-buffered size) ? size : stream.buffered-size
+  if available == 0: return null
+  bytes := stream.peek-bytes available
+  end := available - 1
+  while end >= 0 and bytes[end] != '\n': end--
+  if end < 0: end = stream.index-of '\n'
+  has-newline := end >= 0
+  result := stream.read-bytes (has-newline ? end : stream.buffered-size)
+  if has-newline: stream.skip 1
+  if not result.is-valid-string-content: throw "ILLEGAL_UTF_8"
+  return result
 
 append-to-file_ file-name/string bytes/ByteArray -> none:
   stream := file.Stream file-name (file.WRONLY | file.APPEND | file.CREAT) 0b110_110_110
@@ -215,23 +244,17 @@ class Document:
     It wraps around, and looks at the $current line last.  If $current is -1, a
     forward search starts with the first line.
   */
-  search re/regexp.RegExp --backwards/bool current/int -> int?:
+  search re/LineRegExp --backwards/bool current/int -> int?:
     count := line-count
     current = min current (count - 1)
     if backwards:
-      line-no := max 0 current
-      [Node.range root 0 line-no, Node.range root line-no count].do: | lines |
-        Node.do-reversed lines: | line/string |
-          line-no--
-          if re.has-matching line: return line-no
-        line-no = count
+      start := max 0 current
+      Node.do-matching-reversed (Node.range root 0 start) re 0: return it
+      Node.do-matching-reversed (Node.range root start count) re start: return it
     else:
-      line-no := current + 1
-      [Node.range root (current + 1) count, Node.range root 0 (current + 1)].do: | lines |
-        do lines: | line/string |
-          if re.has-matching line: return line-no
-          line-no++
-        line-no = 0
+      start := current + 1
+      Node.do-matching (Node.range root start count) re start: return it
+      Node.do-matching (Node.range root 0 start) re 0: return it
     return null
 
   do node [block] -> none:
@@ -401,9 +424,7 @@ class Document:
         on-error.call "Writing to a command is not supported"
         unreachable
       buffer := io.Buffer
-      do old-lines: | line/string |
-        buffer.write line
-        buffer.write "\n"
+      Node.write old-lines buffer
       exception := catch:
         if is-append:
           append-to-file_ name buffer.bytes
@@ -540,13 +561,13 @@ class Document:
       editor.use-substitution substitution --is-repeat=(is-repeat_ command[1..])
       editor.print-suffix = substitution.print-suffix
       last-matched-line/int? := null
-      // The line number in the new document.
-      line-no := from
-      lines := Node.substitute old-lines: | line/string leaf |
+      // The number of lines that were added.
+      added := 0
+      lines := Node.substitute old-lines (CandidateMatcher_ substitution.re) from: | line-no/int line leaf |
         substituted := substitution.apply leaf
-        line-no += Node.line-count (substituted or line)
         if substituted:
-          last-matched-line = line-no - 1
+          added += (Node.line-count substituted) - 1
+          last-matched-line = line-no + added
           editor.cut leaf
         substituted  // Null if the line is unchanged.
       if not last-matched-line:
@@ -609,7 +630,7 @@ class Document:
     case-sensitive := not line-command.starts-with "I"
     if not case-sensitive: line-command = line-command[1..]
     re := editor.compile command[2..end] --case-sensitive=case-sensitive on-error
-    matches := : | line/string | (re.has-matching line) != invert
+    matcher/LineMatcher := invert ? (InvertedMatcher_ re) : re
 
     line-command = line-command.trim --left
     commands := [line-command] + more-lines
@@ -633,16 +654,13 @@ class Document:
       line-command = read-replacement_ line-command reader --in-list
       more-lines = reader.rest
     if not more-lines.is-empty:
-      return run-general-global_ commands editor matches --from=from --to=to
+      return run-general-global_ commands editor matcher --from=from --to=to
 
     print-format := parse-print-command_ line-command
     if print-format:
-      line-no := from
-      do old-lines: | line/string |
-        if matches.call line:
-          print-line_ line-no line --format=print-format
-          current-line = line-no
-        line-no++
+      Node.do-matching old-lines matcher from: | line-no/int line/string |
+        print-line_ line-no line --format=print-format
+        current-line = line-no
       return this  // No change to document.
 
     substitution/Substitution? := null
@@ -652,31 +670,32 @@ class Document:
       // The substitution has only been used if there is a matching line.
       editor.last-regexp = re
     else if line-command != "c" and line-command != "d":
-      return run-general-global_ commands editor matches --from=from --to=to
+      return run-general-global_ commands editor matcher --from=from --to=to
 
     changed := false
     new-current-line/int? := null
-    // The line number in the new document.
-    line-no := from
-    lines := Node.substitute old-lines: | line/string leaf |
+    added := 0  // The number of lines that were added, which can be negative.
+    lines := Node.substitute old-lines matcher from: | line-no/int line/string leaf |
       new-line/any := null  // A string or a Node, or null if unchanged.
-      if matches.call line:
-        if substitution:
-          new-line = substitution.apply leaf
-          suffix := substitution.print-suffix
-          // The line is printed even if it is unchanged, like in ed.
-          if suffix != "":
-            last := (Node.line-count (new-line or line)) - 1
-            last-line := new-line is Node ? (new-line.line last) : (new-line or line)
-            print-line_ (line-no + last) last-line --format=suffix
-        else:
-          new-line = Node.inherit-marks leaf replacement
-        if new-line:
-          changed = true
-          editor.cut leaf
-        // The last of the new lines, or the line after a deleted line.
-        new-current-line = line-no + (max 0 (Node.line-count (new-line or line)) - 1)
-      line-no += Node.line-count (new-line or line)
+      // The line number in the new document.
+      line-no += added
+      if substitution:
+        new-line = substitution.apply leaf
+        suffix := substitution.print-suffix
+        // The line is printed even if it is unchanged, like in ed.
+        if suffix != "":
+          last := (Node.line-count (new-line or line)) - 1
+          last-line := new-line is Node ? (new-line.line last) : (new-line or line)
+          print-line_ (line-no + last) last-line --format=suffix
+      else:
+        new-line = Node.inherit-marks leaf replacement
+      if new-line:
+        changed = true
+        editor.cut leaf
+      last-added := (Node.line-count (new-line or line)) - 1
+      // The last of the new lines, or the line after a deleted line.
+      new-current-line = line-no + (max 0 last-added)
+      added += last-added
       new-line
 
     if substitution and new-current-line:
@@ -695,8 +714,8 @@ class Document:
     return result
 
   /**
-  Runs a list of $commands on each line from $from to $to that the $matches
-    block accepts.
+  Runs a list of $commands on each line from $from to $to that the $matcher
+    accepts.
 
   The commands can change any part of the document.  The lines that have not
     been tested yet are in an $Unvisited node in the tree, so there is no list
@@ -705,7 +724,7 @@ class Document:
   If there is an error in a command it is reported, and the changes made up to
     then are kept, like in ed.
   */
-  run-general-global_ commands/List editor/EditorState_ --from/int --to/int [matches] -> Document:
+  run-general-global_ commands/List editor/EditorState_ matcher/LineMatcher --from/int --to/int -> Document:
     state := GlobalState_ editor
     unvisited := Unvisited.wrap (Node.range root from to)
     first := Document (Node.replace root from to unvisited) this
@@ -716,7 +735,7 @@ class Document:
     error := null
     while not error:
       found := false
-      document.root = Node.visit document.root 0 matches: | line-number |
+      document.root = Node.visit document.root 0 matcher: | line-number |
         found = true
         document.current-line = line-number
       if not found: break
@@ -774,7 +793,7 @@ class ListReader_:
 // State that is kept between commands, but is not part of the document.
 class EditorState_:
   // The regular expression that was used last.  An empty one means this one.
-  last-regexp/regexp.RegExp? := null
+  last-regexp/LineRegExp? := null
   // The substitution that an 's' without a regular expression repeats.
   last-substitution/Substitution? := null
   // The lines that were last yanked, changed or deleted: A string or a Node.
@@ -802,7 +821,7 @@ class EditorState_:
     // Repeating a substitution is not a use of its regular expression.
     if not is-repeat: last-regexp = substitution.re
 
-  compile re/string --case-sensitive/bool [on-error] -> regexp.RegExp:
+  compile re/string --case-sensitive/bool [on-error] -> LineRegExp:
     if re == "":
       if not case-sensitive:
         on-error.call "Cannot ignore case without a regular expression"
@@ -815,7 +834,7 @@ class EditorState_:
       key := "$(case-sensitive ? "s" : "i")$re"
       if cache_.size > MAX-CACHED_: cache_.clear
       last-regexp = cache_.get key --init=:
-        compile-regexp_ re --case-sensitive=case-sensitive on-error
+        LineRegExp (compile-regexp_ re --case-sensitive=case-sensitive on-error)
     return last-regexp
 
 // State that is shared by the commands that are run by a 'g' command.
@@ -1216,8 +1235,65 @@ compile-regexp_ re/string --case-sensitive/bool [on-error] -> regexp.RegExp:
   on-error.call "Invalid regular expression: $exception"
   unreachable
 
-class Substitution:
+/// A regular expression for searching one or more lines.
+class LineRegExp extends LineMatcher:
   re/regexp.RegExp
+  can-search-text/bool
+  // The same regular expression, for searching a text with several lines.  Only
+  // compiled if it is needed.
+  text-re_/regexp.RegExp? := null
+
+  constructor .re:
+    can-search-text = stays-on-line_ re.pattern
+
+  matches line/string -> bool: return re.has-matching line
+
+  next-match text/string from/int -> int?:
+    if not text-re_:
+      // With this flag '^' and '$' match at newlines, and '.' and '[^a]' don't
+      // match them.
+      text-re_ = regexp.RegExp.sed re.pattern --multiline --case-sensitive=re.case-sensitive
+    text-re_.all-matches text from: | match/regexp.Match |
+      return match.index
+    return null
+
+  // Whether we can be sure that the regular expression finds the same lines in a
+  // text with several lines as in the separate lines.  This is not the case if a
+  // part of it can match a newline, like '\s', or looks for the ends of the text.
+  static stays-on-line_ pattern/string -> bool:
+    // Classes like [:space:].
+    if pattern.contains "[:" or pattern.contains "[." or pattern.contains "[=": return false
+    i := 0
+    while i < pattern.size:
+      c := pattern.at --raw i++
+      if c < ' ': return false
+      if c == '\\':
+        if i == pattern.size: return false
+        if (SAFE-ESCAPES_.index-of (pattern.at --raw i++)) < 0: return false
+    return true
+
+  static SAFE-ESCAPES_ ::= "(){}|+?.*[]^\$/\\123456789wbB<>-".to-byte-array
+
+/// Accepts the lines that the regular expression doesn't match.
+class InvertedMatcher_ extends LineMatcher:
+  re/LineRegExp
+  constructor .re:
+  matches line/string -> bool: return not re.matches line
+
+/**
+Accepts all lines that the regular expression matches, and perhaps others.
+For when the caller looks for the matches in the line anyway, so that it would be
+  a waste of time to search it twice.
+*/
+class CandidateMatcher_ extends LineMatcher:
+  re/LineRegExp
+  constructor .re:
+  matches line/string -> bool: return true
+  can-search-text -> bool: return re.can-search-text
+  next-match text/string from/int -> int?: return re.next-match text from
+
+class Substitution:
+  re/LineRegExp
   replacement/string
   replacer_/Replacer_
   // Whether to replace all matches, or just the one given by $match-number.
@@ -1227,7 +1303,7 @@ class Substitution:
 
   constructor .re .replacement --.global --.match-number --.print-suffix:
     // The string can only be parsed when the number of captures is known.
-    replacer_ = Replacer_ replacement re.number-of-captures
+    replacer_ = Replacer_ replacement re.re.number-of-captures
 
   // Whether lines are split.
   is-multi-line -> bool: return replacement.contains "\n"
@@ -1268,13 +1344,13 @@ class Substitution:
   // Calls the block with each match and its replacement, from left to right.
   apply_ line/string [block] -> string?:
     if not global:
-      match/regexp.Match? := nth-match_ re line match-number
+      match/regexp.Match? := nth-match_ re.re line match-number
       if not match: return null
       new-text := replacer_.text match
       block.call match new-text
       return line[..match.index] + new-text + line[match.end-index..]
     matched := false
-    result := re.replace line --all: | match/regexp.Match |
+    result := re.re.replace line --all: | match/regexp.Match |
       matched = true
       new-text := replacer_.text match
       block.call match new-text

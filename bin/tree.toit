@@ -1,3 +1,5 @@
+import io
+
 /*
 class IterationPoint:
   // The line number.
@@ -29,6 +31,24 @@ class IterationPoint:
           return IterationPoint (line + 1) false n parent
         prnt = IterationPoint 0 true n prnt
 */
+
+/// Something that lines are compared with, normally a regular expression.
+abstract class LineMatcher:
+  abstract matches line/string -> bool
+
+  /**
+  Whether $next-match can be used, so that many lines can be tested without
+    making a string for each of them.
+  */
+  can-search-text -> bool: return false
+
+  /**
+  Returns the position of the next match in a $text with several lines, or null
+    if there is none.
+  The match can be anywhere in its line.  The search starts at the position
+    $from, which is the start of a line.
+  */
+  next-match text/string from/int -> int?: unreachable
 
 abstract class Node:
   abstract line-count -> int
@@ -86,54 +106,115 @@ abstract class Node:
         range right (to - left-count) (line-count right)
 
   /**
-  Replaces each line with the result of calling the $block on it.
-  The block can return a string, or a Node with any number of lines, including
-    NullNode, which removes the line.  If it returns null the line is unchanged.
-  The second argument to the block is the line as it is in the tree, which is a
-    $MarkedLine if it has marks.  It is up to the block to keep them.
+  Calls the $block for each line that the $matcher accepts.
+  The arguments are the line number, the line, and the line as it is in the tree,
+    which is a $MarkedLine if it has marks.
+  The first line of the $root has the number $at.
   */
-  static substitute root [block]:
+  static do-matching root matcher/LineMatcher at/int [block] -> none:
     if root is string:
-      result := block.call root root
-      return result == null ? root : result
-    return root.substitute block
-
-  /// Calls the $block with each line, starting with the last one.
-  static do-reversed root [block] -> none:
-    if root is string:
-      block.call root
-    else if root is Unvisited:
-      do-reversed root.child block
+      if matcher.matches root: block.call at root root
     else if root is MarkedLine:
-      block.call root.text
-    else if root is BinaryNode:
-      do-reversed root.right block
-      do-reversed root.left block
+      if matcher.matches root.text: block.call at root.text root
+    else if root is Unvisited:
+      do-matching root.child matcher at block
+    else if root is LinesNode and not root.is-split:
+      root.do-matching_ matcher at block
+    else if root is not NullNode:
+      do-matching root.left matcher at block
+      do-matching root.right matcher (at + (line-count root.left)) block
+
+  /// Like $do-matching, but starts with the last line.
+  static do-matching-reversed root matcher/LineMatcher at/int [block] -> none:
+    if root is Unvisited:
+      do-matching-reversed root.child matcher at block
+    else if root is LinesNode and not root.is-split:
+      numbers := []
+      lines := []
+      root.do-matching_ matcher at: | line-number line |
+        numbers.add line-number
+        lines.add line
+      for i := lines.size - 1; i >= 0; i--: block.call numbers[i] lines[i] lines[i]
+    else if root is BinaryNode or root is LinesNode:
+      do-matching-reversed root.right matcher (at + (line-count root.left)) block
+      do-matching-reversed root.left matcher at block
+    else:
+      do-matching root matcher at block
 
   /**
-  Finds the first unvisited line that the $matches block accepts.
+  Replaces each line that the $matcher accepts with the result of calling the
+    $block on it.
+  The block is called with the same arguments as for $do-matching.  The line
+    numbers are the ones before the substitution.
+  The block can return a string, or a Node with any number of lines, including
+    NullNode, which removes the line.  If it returns null the line is unchanged.
+    It is up to the block to keep the marks.
+  */
+  static substitute root matcher/LineMatcher at/int [block]:
+    return substitute_ root matcher at --unvisited=false block
+
+  // If the lines are $unvisited, then the lines that don't change are wrapped in
+  // $Unvisited nodes.
+  static substitute_ root matcher/LineMatcher at/int --unvisited/bool [block]:
+    if root is Unvisited:
+      new-child := substitute_ root.child matcher at --unvisited block
+      // Keep the whole node if nothing changed.
+      return (new-child is Unvisited and (identical new-child.child root.child)) ? root : new-child
+    if root is BinaryNode or (root is LinesNode and root.is-split):
+      left := root.left
+      right := root.right
+      new-left := substitute_ left matcher at --unvisited=unvisited block
+      new-right := substitute_ right matcher (at + (line-count left)) --unvisited=unvisited block
+      if unvisited:
+        if new-left is Unvisited and new-right is Unvisited:
+          if (identical new-left.child left) and (identical new-right.child right): return Unvisited.wrap root
+      else if (identical new-left left) and (identical new-right right):
+        return root
+      return append new-left new-right
+    // The lines have to be changed in order, and only once, so collect the
+    // changes before building the new tree.
+    numbers := []
+    replacements := []
+    do-matching root matcher at: | line-number line leaf |
+      replacement := block.call line-number line leaf
+      if replacement != null:
+        numbers.add line-number - at
+        replacements.add replacement
+    return replace-lines_ root 0 numbers replacements 0 numbers.size --unvisited=unvisited
+
+  // Uses the replacements with indexes from $from to $to, which are for the lines
+  // with the given $numbers.  The $root starts with the line number $at.
+  static replace-lines_ root at/int numbers/List replacements/List from/int to/int --unvisited/bool:
+    if from == to: return unvisited ? (Unvisited.wrap root) : root
+    if is-line_ root: return replacements[from]
+    middle := at + (line-count root.left)
+    split := from
+    while split < to and numbers[split] < middle: split++
+    return append
+        replace-lines_ root.left at numbers replacements from split --unvisited=unvisited
+        replace-lines_ root.right middle numbers replacements split to --unvisited=unvisited
+
+  /**
+  Finds the first unvisited line that the $matcher accepts.
   Calls $found with the zero-based line number, if there is such a line.
   Returns a tree where that line, and the ones before it, are not in an
     $Unvisited node any more.  The shape of the tree doesn't change.
   The first line of the $root has the number $at.
   */
-  static visit root at/int [matches] [found]:
+  static visit root at/int matcher/LineMatcher [found]:
     if root is Unvisited:
-      index := 0
-      root.do: | line/string |
-        if matches.call line:
-          found.call at + index
-          return Unvisited.wrap-after root.child (index + 1)
-        index++
+      do-matching root.child matcher at: | line-number |
+        found.call line-number
+        return Unvisited.wrap-after root.child (line-number - at + 1)
       return root.child
     if not has-unvisited root: return root
     done := false
-    left := visit root.left at matches: | line-number |
+    left := visit root.left at matcher: | line-number |
       done = true
       found.call line-number
     right := done
         ? root.right
-        : visit root.right (at + (line-count root.left)) matches found
+        : visit root.right (at + (line-count root.left)) matcher found
     return BinaryNode left right
 
   /// Whether there is an $Unvisited node in the tree.
@@ -149,6 +230,12 @@ abstract class Node:
   /// Whether the $root is a single line, that can't be split further.
   static is-line_ root -> bool:
     return root is string or root is MarkedLine
+
+  static do_ root [block] -> none:
+    if root is string:
+      block.call root
+    else:
+      root.do block
 
   /// The bitmap of the marks that are on lines in the tree.
   static marks root -> int:
@@ -234,9 +321,25 @@ abstract class Node:
       block.call root
     else if root is Unvisited:
       do-leaves_ root.child block
+    else if root is LinesNode:
+      root.do block
     else if root is BinaryNode:
       do-leaves_ root.left block
       do-leaves_ root.right block
+
+  /// Writes the lines to the $buffer, with a newline after each one.
+  static write root buffer/io.Buffer -> none:
+    if root is LinesNode and not root.is-split:
+      buffer.write root.bytes_
+      buffer.write-byte '\n'
+    else if root is Unvisited:
+      write root.child buffer
+    else if is-line_ root:
+      buffer.write (root is string ? root : root.text)
+      buffer.write-byte '\n'
+    else if root is not NullNode:
+      write root.left buffer
+      write root.right buffer
 
   static append root lines:
     if root is NullNode: return lines
@@ -284,9 +387,6 @@ class NullNode extends Node:
   do [block] -> none:
     // Do nothing.
 
-  substitute [block] -> Node:
-    return this
-
   dump_ -> string:
     return ""
 
@@ -302,6 +402,162 @@ class NullNode extends Node:
 
   rebalance_ limit/int --force-single-answer/bool -> List:
     return [NullNode.instance, this, NullNode.instance]
+
+/**
+Several consecutive lines that are stored as a single piece of text.
+
+Most of a big file is never changed, and storing it like this takes much less
+  time and memory than a node for each line.
+
+When a part of the lines is needed the node is split in two, and the halves are
+  split further if necessary.  This changes the node, but the nodes that use it
+  can't tell the difference: It still has the same lines, and the same count and
+  depth, which they have cached.  Thus, it counts as immutable, and all versions
+  of the document that share the node also share the work of splitting it.
+
+It is always split near the middle, so editing the lines one by one makes a tree
+  with a reasonable depth.
+*/
+class LinesNode extends Node:
+  // The lines, with newlines between them, but not after the last one.  Null if
+  // the node has been split.
+  bytes_/ByteArray? := ?
+  // Strings or LinesNodes, or null if the node has not been split.
+  left_ := null
+  right_ := null
+  line-count/int
+
+  /**
+  Returns a string if there is only one line.
+  There are newlines between the lines, but not after the last one, so the last
+    line is empty if the $bytes end with a newline.
+  The $bytes must be valid UTF-8, and must not be modified later.
+  */
+  static create bytes/ByteArray:
+    return create_ bytes (count-lines_ bytes)
+
+  static create_ bytes/ByteArray line-count/int:
+    return line-count == 1 ? bytes.to-string : (LinesNode.private_ bytes line-count)
+
+  constructor.private_ .bytes_ .line-count:
+
+  static count-lines_ bytes/ByteArray -> int:
+    count := 1
+    position := bytes.index-of '\n'
+    while position >= 0:
+      count++
+      position = bytes.index-of '\n' --from=position + 1
+    return count
+
+  marks -> int: return 0
+
+  // Rebalancing treats this node as a leaf.  This can't depend on whether the node
+  // has been split.
+  depth -> int: return 1
+
+  rebalance limit/int -> Node: return this
+
+  is-split -> bool: return bytes_ == null
+
+  left:
+    split_
+    return left_
+
+  right:
+    split_
+    return right_
+
+  split_ -> none:
+    if is-split: return
+    bytes := bytes_
+    // There is at least one newline.  Use the one nearest to the middle.
+    after := bytes.size / 2
+    before := after - 1
+    newline/int := ?
+    while true:
+      if after < bytes.size:
+        if bytes[after] == '\n':
+          newline = after
+          break
+        after++
+      if before >= 0:
+        if bytes[before] == '\n':
+          newline = before
+          break
+        before--
+    left-bytes := bytes[..newline]
+    left-count := count-lines_ left-bytes
+    left_ = create_ left-bytes left-count
+    right_ = create_ bytes[newline + 1..] (line-count - left-count)
+    bytes_ = null
+
+  do [block] -> none:
+    if is-split:
+      Node.do_ left_ block
+      Node.do_ right_ block
+      return
+    // Another command could split the node while we are using it.
+    bytes := bytes_
+    start := 0
+    while true:
+      newline := bytes.index-of '\n' --from=start
+      if newline < 0: break
+      block.call bytes[start..newline].to-string
+      start = newline + 1
+    block.call bytes[start..].to-string
+
+  // Like $Node.do-matching, for a node that is not split.
+  do-matching_ matcher/LineMatcher at/int [block] -> none:
+    if not matcher.can-search-text:
+      do: | line/string |
+        if matcher.matches line: block.call at line line
+        at++
+      return
+    bytes := bytes_
+    text := bytes.to-string
+    start := 0  // Of a line.
+    while start <= bytes.size:
+      found := matcher.next-match text start
+      if not found: return
+      end := bytes.index-of '\n' --from=start
+      while 0 <= end < found:
+        at++
+        start = end + 1
+        end = bytes.index-of '\n' --from=start
+      if end < 0: end = bytes.size
+      line := bytes[start..end].to-string
+      block.call at line line
+      at++
+      start = end + 1
+
+  line n/int -> string:
+    if not 0 <= n < line-count: throw "Invalid line"
+    if is-split:
+      left-count := Node.line-count left_
+      half := n < left-count ? left_ : right_
+      if half is string: return half
+      return half.line (n < left-count ? n : n - left-count)
+    bytes := bytes_
+    start := 0
+    n.repeat: start = (bytes.index-of '\n' --from=start) + 1
+    end := bytes.index-of '\n' --from=start
+    return bytes[start..(end < 0 ? bytes.size : end)].to-string
+
+  range from/int to/int:
+    if from == 0 and to == line-count: return this
+    left-count := Node.line-count left
+    if to <= left-count: return Node.range left from to
+    if from >= left-count: return Node.range right (from - left-count) (to - left-count)
+    return BinaryNode
+        Node.range left from left-count
+        Node.range right 0 (to - left-count)
+
+  dump_ -> string:
+    return dump_ "" "" "" "" ""
+
+  dump_ p1/string p2/string parent-connector/string p4/string p5/string -> string:
+    if is-split: return (BinaryNode left_ right_).dump_ p1 p2 parent-connector p4 p5
+    return "$parent-connector($line-count lines)\n"
 
 /**
 A line that has one or more marks.
@@ -344,10 +600,6 @@ class MarkedLine extends Node:
   range from/int to/int -> Node:
     if from != 0 or to != 1: throw "Invalid range"
     return this
-
-  substitute [block]:
-    result := block.call text this
-    return result == null ? this : result
 
   dump_ -> string:
     return dump_ "" "" "" "" ""
@@ -408,23 +660,6 @@ class Unvisited extends Node:
     if from == 0 and to == line-count: return this
     return wrap (Node.range child from to)
 
-  // Only the lines that the block doesn't change are still unvisited.
-  substitute [block]:
-    return substitute_ child block
-
-  static substitute_ root [block]:
-    if root is string:
-      result := block.call root root
-      return result == null ? (wrap root) : result
-    if root is MarkedLine:
-      result := root.substitute block
-      return (identical result root) ? (wrap root) : result
-    left := substitute_ root.left block
-    right := substitute_ root.right block
-    if left is Unvisited and right is Unvisited:
-      if (identical left.child root.left) and (identical right.child root.right): return wrap root
-    return Node.append left right
-
   dump_ -> string:
     return dump_ "" "" "" "" ""
 
@@ -457,12 +692,6 @@ class BinaryNode extends Node:
       block.call right
     else:
       right.do block
-
-  substitute [block]:
-    new-left := Node.substitute left block
-    new-right := Node.substitute right block
-    if (identical left new-left) and (identical right new-right): return this
-    return Node.append new-left new-right
 
   dump_ -> string:
     return dump_ "" "" "" "" ""

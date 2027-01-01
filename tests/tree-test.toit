@@ -1,8 +1,10 @@
+import io
 import expect show *
 import ..bin.tree
 
 main:
   tree-test
+  lines-test
 
 tree-test:
   tree/any := NullNode.instance
@@ -75,3 +77,62 @@ join node -> string:
   array := []
   node.do: array.add it
   return array.join ","
+
+class ContainsMatcher extends LineMatcher:
+  text/string
+  can-search-text/bool
+  constructor .text --.can-search-text:
+  matches line/string -> bool: return line.contains text
+  next-match text/string from/int -> int?:
+    result := text.index-of this.text from
+    return result < 0 ? null : result
+
+lines-test:
+  expect-equals "one" (LinesNode.create "one".to-byte-array)
+
+  text := "zero\none\n\nthree\nfour\n"
+  expected := ["zero", "one", "", "three", "four", ""]
+  new := : LinesNode.create text.to-byte-array
+  expect-equals 6 (Node.line-count new.call)
+
+  // A node that is split still looks the same.
+  node := new.call
+  tree := BinaryNode "first" node
+  expect-not node.is-split
+  expected.size.repeat: expect-equals expected[it] (node.line it)
+  expect-not node.is-split
+  expect-equals "three" (Node.range node 3 4)
+  expect node.is-split
+  expect-equals 7 tree.line-count
+  expect-equals 2 tree.depth
+  expect-equals "first,zero,one,,three,four," (join tree)
+  expected.size.repeat: expect-equals expected[it] (node.line it)
+
+  for from := 0; from < expected.size; from++:
+    for to := from + 1; to <= expected.size; to++:
+      part := Node.range new.call from to
+      expect-equals to - from (Node.line-count part)
+      buffer := io.Buffer
+      Node.write part buffer
+      expect-equals "$(expected[from..to].join "\n")\n" buffer.bytes.to-string
+
+  // Only the nodes around a match are split.
+  [true, false].do: | can-search-text |
+    node = new.call
+    nothing := ContainsMatcher "x" --can-search-text=can-search-text
+    expect-identical node (Node.substitute node nothing 0: unreachable)
+    expect-not node.is-split
+
+    matcher := ContainsMatcher "o" --can-search-text=can-search-text
+    numbers := []
+    Node.do-matching node matcher 10: | line-number | numbers.add line-number
+    expect-equals [10, 11, 14] numbers
+    numbers = []
+    Node.do-matching-reversed node matcher 10: | line-number | numbers.add line-number
+    expect-equals [14, 11, 10] numbers
+    expect-not node.is-split
+
+    changed := Node.substitute node matcher 10: | line-number line |
+      line-number == 11 ? NullNode.instance : "$line-number$line"
+    expect-equals "10zero,,three,14four," (join changed)
+    expect-equals "zero,one,,three,four," (join node)
