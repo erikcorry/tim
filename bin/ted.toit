@@ -211,7 +211,7 @@ class Document:
     // Text can be appended after line 0, but other commands need real lines.
     // Internally 'from' is 0-based, and 'to' is non-inclusive.
     is-write := command == "w" or command.starts-with "w "
-    is-insertion := command == "a" or command == "x"
+    is-insertion := command == "a" or command == "i" or command == "x"
     valid := is-insertion
         ? 0 <= to <= line-count and (-1 <= from < line-count or from == to)
         : 0 <= from < to <= line-count
@@ -221,6 +221,9 @@ class Document:
       on-error.call "Invalid address"
       unreachable
 
+    addressed-line := to - 1
+    // Inserting before a line is the same as appending to the previous one.
+    if command == "i" and to > 0: to--
     if is-insertion: from = to
     old-lines := Node.range root from to
 
@@ -288,8 +291,12 @@ class Document:
       if to == line-count: result.current-line--
       result.modified = true
       return result
-    if command == "a" or command == "c":
+    if command == "a" or command == "i" or command == "c":
       text := read-text_ input
+      if text is NullNode and command != "c":
+        // There is no line 0 to go to, unless the document is empty.
+        current-line = min (max 0 addressed-line) (line-count - 1)
+        return this  // No change to document.
       if command == "c": editor.cut old-lines
       result := Document (Node.replace root from to text) this
       next = result
