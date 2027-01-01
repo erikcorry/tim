@@ -1,0 +1,27 @@
+133
+? No previous regular expression
+? No match
+4	A host, of golden daffodils;
+? No match
+? Invalid regular expression: Error while parsing regexp: invalid content of \{\}
+a\{
+--^
+? No match
+4	A host, of golden daffodils;
+? No match
+? No match
+? No match
+? Invalid address
+? Invalid address
+? No match
+? Invalid regular expression: Error while parsing regexp: unterminated [
+[a/p
+----^
+? Invalid address
+2	That floats on high o'er vales and hills,
+I wandered lonely as a cloud,
+2	That floats on high o'er vales and hills,
+When all at once I saw a crowd,
+2	That floats on high o'er vales and hills,
+3	When all at once I saw a crowd,
+4	A host, of golden daffodils;

@@ -96,6 +96,16 @@ abstract class Node:
       return result == null ? root : result
     return root.substitute block
 
+  /// Calls the $block with each line, starting with the last one.
+  static do-reversed root [block] -> none:
+    if root is string:
+      block.call root
+    else if root is Unvisited:
+      do-reversed root.child block
+    else if root is BinaryNode:
+      do-reversed root.right block
+      do-reversed root.left block
+
   /**
   Finds the first unvisited line that the $matches block accepts.
   Calls $found with the zero-based line number, if there is such a line.

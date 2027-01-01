@@ -168,6 +168,32 @@ class Document:
     next = result
     return result
 
+  /**
+  Returns the zero-based number of the next line that matches the regular
+    expression, or null if there is none.
+  The search starts after the $current line, or before it if $backwards is true.
+    It wraps around, and looks at the $current line last.  If $current is -1, a
+    forward search starts with the first line.
+  */
+  search re/regexp.RegExp --backwards/bool current/int -> int?:
+    count := line-count
+    current = min current (count - 1)
+    if backwards:
+      line-no := max 0 current
+      [Node.range root 0 line-no, Node.range root line-no count].do: | lines |
+        Node.do-reversed lines: | line/string |
+          line-no--
+          if re.has-matching line: return line-no
+        line-no = count
+    else:
+      line-no := current + 1
+      [Node.range root (current + 1) count, Node.range root 0 (current + 1)].do: | lines |
+        do lines: | line/string |
+          if re.has-matching line: return line-no
+          line-no++
+        line-no = 0
+    return null
+
   do node [block] -> none:
     if node is string:
       block.call node
@@ -181,9 +207,9 @@ class Document:
   The $global is given if the command is run by a 'g' or 'v' command.
   */
   run-command input command/string --file-name/string --editor/EditorState_ --global/GlobalState_?=null [--on-error] -> Document:
-    state := State current-line line-count this
+    state := State this editor
     parser := CommandParser command state
-    c/Command := parser.parse on-error
+    c/Command := parser.parse
     from := c.from
     to := c.to
     command = c.command
@@ -205,6 +231,9 @@ class Document:
         if not line: break
         more-lines.add line
 
+    if parser.error:
+      on-error.call parser.error
+      unreachable
     if not from or not to:
       on-error.call "Unknown command: '$command'"
       unreachable
@@ -213,8 +242,12 @@ class Document:
     is-write := command == "w" or command.starts-with "w "
     is-insertion := command == "a" or command == "i" or command == "x"
     valid := is-insertion
-        ? 0 <= to <= line-count and (-1 <= from < line-count or from == to)
+        ? 0 <= to <= line-count and -1 <= from and (from < line-count or (line-count == 0 and from == 0))
         : 0 <= from < to <= line-count
+    // For a line to go to, only the last address matters, as in '0;/re/'.
+    if command == "":
+      from = to - 1
+      valid = 0 <= from < line-count
     // An empty document can be written.
     if is-write and line-count == 0 and from == 0 and to == 0: valid = true
     if not valid:
@@ -275,8 +308,8 @@ class Document:
       destination := parser.parse-destination command[1..]
       is-move := command[0] == 'm'
       // Lines can't be moved into themselves.
-      if not destination or not 0 <= destination <= line-count or (is-move and from < destination < to):
-        on-error.call "Invalid destination"
+      if parser.error or not destination or not 0 <= destination <= line-count or (is-move and from < destination < to):
+        on-error.call (parser.error or "Invalid destination")
         unreachable
       // Lines that are moved or copied are not visited by a 'g' command.
       lines := Node.remove-unvisited old-lines
@@ -524,6 +557,9 @@ class EditorState_:
   // Since these are immutable, they are shared with the document.
   cut-buffer_ := null
 
+  static MAX-CACHED_ ::= 100
+  cache_/Map ::= {:}
+
   cut-buffer: return cut-buffer_
 
   // The lines are not visited by a 'g' command if they are put back later.
@@ -536,7 +572,11 @@ class EditorState_:
         on-error.call "No previous regular expression"
         unreachable
     else:
-      last-regexp = compile-regexp_ re --case-sensitive=case-sensitive on-error
+      // A 'g' command can use the same expressions for each line.
+      key := "$(case-sensitive ? "s" : "i")$re"
+      if cache_.size > MAX-CACHED_: cache_.clear
+      last-regexp = cache_.get key --init=:
+        compile-regexp_ re --case-sensitive=case-sensitive on-error
     return last-regexp
 
 // State that is shared by the commands that are run by a 'g' command.
@@ -599,16 +639,22 @@ DEFAULT-ADDRESS_ ::= {
 }
 
 class State:
-  current-line/int := ?
-  line-count/int
   document/Document
+  editor/EditorState_
+  current-line/int := ?
 
-  constructor .current-line .line-count .document:
+  constructor .document .editor:
+    current-line = document.current-line
+
+  line-count -> int: return document.line-count
 
 class CommandParser:
   pos := 0
   line/string := ?
   state/State
+  // The first problem with a search.  Parsing continues after it, so that the
+  // command is known when the error is reported.
+  error/string? := null
 
   constructor line/string .state:
     if line.size > 0 and is-command-char_ line[0]:
@@ -616,7 +662,7 @@ class CommandParser:
     else:
       this.line = line
 
-  parse [on-error] -> Command:
+  parse -> Command:
     if consume '%':
       return Command.private_ 1 state.line-count line[pos..]
     from/int? := ?
@@ -632,15 +678,29 @@ class CommandParser:
     else:
       from = parse-range-part
       if consume ';':
-        state.current-line = from - 1
+        // The second address is relative to the first.
+        check-first-address from
+        if not error:
+          state.current-line = from - 1
+          // There is no line 0 to go to.
+          if from > 0: state.document.current-line = from - 1
         to = parse-range-part
         if not to: to = from
       else if consume ',':
+        check-first-address from
         to = parse-range-part
         if not to: to = from
       else:
         to = from
     return Command.private_ from to line[pos..]
+
+  // An invalid first address is an error even before the second one is searched
+  // for.
+  check-first-address address/int? -> none:
+    // The default range is '1,$', even in an empty document.
+    if address == 1: return
+    if not error and address and not 0 <= address <= state.line-count:
+      error = "Invalid address"
 
   // Parses the address after an 'm' or 't' command, which is the current line if
   // it is left out.  Returns null if it is invalid.
@@ -648,6 +708,7 @@ class CommandParser:
     parser := CommandParser "" state
     parser.line = address == "" ? "." : address
     result := parser.parse-range-part
+    error = parser.error
     return parser.pos == parser.line.size ? result : null
 
   char -> int?:
@@ -687,6 +748,25 @@ class CommandParser:
       if on-digit: plus-part += parse-int - 1
     return plus-part
 
+  // Parses a regular expression between slashes or question marks, and returns
+  // the 1-based number of the line it finds.  If there is an error it is recorded,
+  // and the result is an arbitrary line number.
+  parse-search -> int:
+    divider := char
+    end := find-regexp-end_ line (pos + 1) --divider=divider
+    re := line[pos + 1 .. end]
+    // The final delimiter can be left out at the end of the line.
+    pos = min line.size (end + 1)
+    case-sensitive := not (consume 'I')
+    if error: return 1
+    compiled := state.editor.compile re --case-sensitive=case-sensitive: | message |
+      error = message
+      return 1
+    found := state.document.search compiled --backwards=(divider == '?') state.current-line
+    if found: return found + 1
+    error = "No match"
+    return 1
+
   // Parses the range part and returns the 1-based literal line number.
   parse-range-part -> int?:
     base/int := ?
@@ -696,6 +776,8 @@ class CommandParser:
       base = state.line-count
     else if consume '.':
       base = state.current-line + 1  // Add 1 because current-line is 0-based.
+    else if char == '/' or char == '?':
+      base = parse-search
     else:
       if char == '+' or char == '-':
         base = state.current-line + 1
@@ -735,20 +817,40 @@ parse-number-flag_ flags/string [update] -> int:
   return 1
 
 get-regexp-end s/string i/int --divider/int [on-error] -> int:
-  after-backslash := false
-  for ; i < s.size; i++:
-    if after-backslash:
-      after-backslash = false
-      continue
-    if s[i] == '\\':
-      after-backslash = true
-      continue
-    if s[i] == divider:
-      break
-  if i == s.size:
+  end := find-regexp-end_ s i --divider=divider
+  if end == s.size:
     on-error.call "No closing delimiter"
     unreachable
-  return i
+  return end
+
+// Returns the position of the delimiter that ends the regular expression that
+// starts at position $i, or the size of the string if there is none.
+find-regexp-end_ s/string i/int --divider/int -> int:
+  while i < s.size:
+    if s[i] == divider: return i
+    if s[i] == '\\':
+      i += 2
+    else if s[i] == '[':
+      i = find-bracket-end_ s i
+    else:
+      i++
+  return s.size
+
+// Returns the position after the bracket expression that starts at position $i.
+// Delimiters and backslashes are ordinary characters in there.
+find-bracket-end_ s/string i/int -> int:
+  i++
+  if i < s.size and s[i] == '^': i++
+  if i < s.size and s[i] == ']': i++
+  while i < s.size:
+    if s[i] == ']': return i + 1
+    if s[i] == '[' and i + 1 < s.size and (s[i + 1] == ':' or s[i + 1] == '.' or s[i + 1] == '='):
+      // A class like [:alpha:].
+      end := s.index-of "$(%c s[i + 1])]" (i + 2)
+      i = end < 0 ? s.size : end + 2
+    else:
+      i++
+  return s.size
 
 compile-regexp_ re/string --case-sensitive/bool [on-error] -> regexp.RegExp:
   exception := catch:
